@@ -74,6 +74,12 @@ const (
 	ClosedRemoved     = 6 // this member timed out or was replaced
 )
 
+// Create flags.
+const (
+	CreatePublic = 1 << 0 // list the room in the public room list
+	createKnown  = CreatePublic
+)
+
 // Peer flags.
 const (
 	PeerHost    = 1 << 0
@@ -127,6 +133,7 @@ type Create struct {
 	MaxPlayers uint8
 	PackHash   uint32
 	Local      Local
+	Flags      uint8 // CreatePublic; other bits must be 0
 }
 type Created struct {
 	Code       Code
@@ -299,6 +306,7 @@ func Encode(m Message) []byte {
 		p = append(p, m.DiscRev, m.MaxPlayers)
 		p = binary.BigEndian.AppendUint32(p, m.PackHash)
 		p = appendLocal(p, m.Local)
+		p = append(p, m.Flags)
 	case *Created:
 		p = append(p, m.Code[:]...)
 		p = append(p, m.Token[:]...)
@@ -433,7 +441,8 @@ func Decode(b []byte) (Message, error) {
 		v.MaxPlayers = r.u8()
 		v.PackHash = r.u32()
 		v.Local = r.local()
-		if r.err == nil && !ValidGameID(v.Game) {
+		v.Flags = r.u8()
+		if r.err == nil && (!ValidGameID(v.Game) || v.Flags&^createKnown != 0) {
 			return nil, ErrField
 		}
 		m = v

@@ -34,7 +34,9 @@ Common flags (`./riftwii-meet -h` lists all): `-listen`, `-log-level`
 a room; 0, the default, means as many as the room has, so consoles behind
 one router can all join), `-member-timeout` (3 s to 65535 s; the server refuses to start outside that), `-room-max-age`,
 `-create-burst`, `-create-interval`, `-join-burst`, `-join-interval`,
-`-fail-budget` and `-fail-interval` (global limit on wrong room codes).
+`-fail-budget` and `-fail-interval` (global limit on wrong room codes),
+and the optional public room list: `-http ADDR` (off by default),
+`-http-origin`, `-http-refresh`, `-http-max-rooms`.
 
 Default UDP port is 53781 (the Wii's LAN port is 53780). To run it on a
 server, see [deploy/DEPLOY.md](deploy/DEPLOY.md).
@@ -64,15 +66,20 @@ go build -o meet-probe ./cmd/meet-probe
 Each prints its steps with timings and `DIRECT OK <peer>` when a Punch comes
 back. Ctrl-C sends Leave. Netplay rooms: add `-mode netplay -pack HEX`.
 
-`meet-probe selftest -server ADDR` runs a scripted check (rooms, peer lists,
+`host -public` lists the room in the public list; `./meet-probe rooms -http
+http://127.0.0.1:8781` prints that list.
+
+`meet-probe selftest -server ADDR [-http URL]` runs a scripted check (rooms, peer lists,
 Punch between three local sockets, refusals, retried Join, leave and close,
-the amplification rule, the rate limit) and exits nonzero on any FAIL. Its
+the amplification rule, the rate limit, and with `-http` the public list:
+a public room listed with the right fields, a private one not, no address
+anywhere in the JSON, a closed room gone) and exits nonzero on any FAIL. Its
 consoles share one address, so run the server it tests with roomy limits:
 
 ```sh
 ./riftwii-meet -listen 127.0.0.1:53781 -create-burst 20 -join-burst 100 \
-    -join-interval 100ms -fail-budget 1000
-./meet-probe selftest -server 127.0.0.1:53781
+    -join-interval 100ms -fail-budget 1000 -http 127.0.0.1:8781 -http-refresh 1s
+./meet-probe selftest -server 127.0.0.1:53781 -http http://127.0.0.1:8781
 ```
 
 ## License

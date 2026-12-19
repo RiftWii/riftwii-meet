@@ -29,6 +29,10 @@ func main() {
 	flag.DurationVar(&cfg.RoomMaxAge, "room-max-age", 6*time.Hour, "close any room after this long")
 	flag.DurationVar(&cfg.CreateEvery, "create-interval", 30*time.Second, "one room-create token per this long per address")
 	flag.DurationVar(&cfg.JoinEvery, "join-interval", 6*time.Second, "one join token per this long per address")
+	httpAddr := flag.String("http", "", "serve the public room list over plain HTTP on this address, e.g. 127.0.0.1:8781 (off by default; put a reverse proxy with HTTPS in front)")
+	httpOrigin := flag.String("http-origin", "https://riftwii.github.io", "Access-Control-Allow-Origin for the list (empty: none)")
+	flag.DurationVar(&cfg.SnapshotEvery, "http-refresh", 3*time.Second, "the list is rebuilt at most this often")
+	flag.IntVar(&cfg.ListMax, "http-max-rooms", 200, "entries in the list")
 	flag.IntVar(&cfg.MaxRooms, "max-rooms", 4096, "rooms open at once")
 	flag.IntVar(&cfg.MaxRoomsPerIP, "max-rooms-per-ip", 2, "rooms one address may host")
 	flag.IntVar(&cfg.MaxMembers, "max-members", 8, "seats in a room, host included (2-8)")
@@ -67,7 +71,24 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	log.Info("listening", "version", version, "port", conn.LocalAddr().(*net.UDPAddr).Port)
-	err = meet.Serve(ctx, conn, meet.New(cfg))
+	core := meet.New(cfg)
+	if *httpAddr != "" {
+		ln, err := net.Listen("tcp", *httpAddr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "http listen:", err)
+			os.Exit(1)
+		}
+		if ta, ok := ln.Addr().(*net.TCPAddr); ok && !ta.IP.IsLoopback() {
+			log.Warn("the room list is not on a loopback address: it is plain HTTP, publish it only through an HTTPS proxy", "addr", ln.Addr().String())
+		}
+		log.Info("room list listening", "addr", ln.Addr().String())
+		go func() {
+			if err := meet.ServeHTTP(ctx, ln, meet.NewHTTPServer(meet.NewHTTPHandler(core, *httpOrigin))); err != nil {
+				log.Error("room list stopped", "err", err)
+			}
+		}()
+	}
+	err = meet.Serve(ctx, conn, core)
 	conn.Close()
 	log.Info("stopped")
 	if err != nil {

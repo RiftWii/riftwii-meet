@@ -48,6 +48,49 @@ makes consoles ask again).
    journalctl -u riftwii-meet -n 5
    ```
 
+## The public room list (optional)
+
+Start the server with `-http 127.0.0.1:8781` to serve the read-only room
+list (`/v1/rooms`, `/v1/stats`, see docs/PROTOCOL.md, "Room list"). It is
+plain HTTP and **listens only on localhost**; the server warns if you bind
+anything else. Publish it through the HTTPS reverse proxy already on the
+box, at a path or subdomain you choose. Add the flag to `ExecStart`, then
+`sudo systemctl daemon-reload && sudo systemctl restart riftwii-meet`.
+Allowed origins for the website: `-http-origin https://riftwii.github.io`
+(the default).
+
+Caddy, at a subdomain (substitute your own host name):
+
+```
+meet.example.org {
+    reverse_proxy 127.0.0.1:8781
+}
+```
+
+Caddy, at a path on an existing site (`handle_path` removes the prefix):
+
+```
+example.org {
+    handle_path /meet/* {
+        reverse_proxy 127.0.0.1:8781
+    }
+}
+```
+
+nginx, at a path in an existing HTTPS `server` block:
+
+```
+location /meet/ {
+    proxy_pass http://127.0.0.1:8781/;
+    proxy_set_header Host $host;
+    limit_except GET HEAD { deny all; }
+}
+```
+
+With either, the list is then at `https://HOST/meet/v1/rooms`. Check it
+with `curl -s https://HOST/meet/v1/rooms`. The UDP port still needs to be
+open as before; the HTTP port 8781 must not be.
+
 ## Running beside another server on the same machine
 
 It is a separate service. The unit runs as its own throwaway user

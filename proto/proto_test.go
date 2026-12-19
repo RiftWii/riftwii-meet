@@ -15,7 +15,7 @@ func samples() []Message {
 	return []Message{
 		&Challenge{Cookie: Cookie{1, 2, 3}},
 		&Create{Cookie: Cookie{9}, Mode: ModeNetplay, Game: GameID{'G', 'M', '4', 'E', '0', '1'}, DiscRev: 1,
-			MaxPlayers: 4, PackHash: 0xdeadbeef, Local: Local{[4]byte{10, 0, 0, 2}, 1234}},
+			MaxPlayers: 4, PackHash: 0xdeadbeef, Local: Local{[4]byte{10, 0, 0, 2}, 1234}, Flags: CreatePublic},
 		&Created{Code: code("ABCD2345"), Token: Token{7}, MaxPlayers: 4, TimeoutS: 30, KeepaliveS: 10,
 			PubIP: [4]byte{8, 8, 8, 8}, PubPort: 40000},
 		&Join{Code: code("ABCD2345"), Mode: ModeLAN, Game: GameID{'G', 'M', '4', 'E', '0', '1'}},
@@ -103,6 +103,20 @@ func TestRejects(t *testing.T) {
 	j[HeaderLen+CodeLen+16+1+2+2+6] = 3
 	if _, err := Decode(j); err == nil {
 		t.Error("peer count beyond the payload accepted")
+	}
+}
+
+func TestCreateFlags(t *testing.T) {
+	m := &Create{Mode: ModeLAN, Game: GameID{'G', 'M', '4', 'E', '0', '1'}, MaxPlayers: 4}
+	if got, err := Decode(Encode(m)); err != nil || got.(*Create).Flags != 0 {
+		t.Fatalf("private by default: %v %v", got, err)
+	}
+	m.Flags = 2 // unknown bit
+	if _, err := Decode(Encode(m)); err == nil {
+		t.Fatal("unknown flag bit accepted")
+	}
+	if n := len(Encode(&Create{})); n != 44 {
+		t.Fatalf("Create is %d bytes", n)
 	}
 }
 

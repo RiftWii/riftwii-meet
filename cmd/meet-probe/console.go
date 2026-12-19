@@ -253,10 +253,14 @@ func (c *console) request(kind byte, build func(proto.Cookie) proto.Message) (pr
 	return nil, errNoReply
 }
 
-func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32, local proto.Local) (*proto.Created, uint8, error) {
+func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32, local proto.Local, public bool) (*proto.Created, uint8, error) {
 	t0 := time.Now()
+	var flags uint8
+	if public {
+		flags = proto.CreatePublic
+	}
 	m, err := c.request(proto.KindCreate, func(ck proto.Cookie) proto.Message {
-		return &proto.Create{Cookie: ck, Mode: mode, Game: game, DiscRev: rev, MaxPlayers: max, PackHash: hash, Local: local}
+		return &proto.Create{Cookie: ck, Mode: mode, Game: game, DiscRev: rev, MaxPlayers: max, PackHash: hash, Local: local, Flags: flags}
 	})
 	if err != nil {
 		return nil, 0, err

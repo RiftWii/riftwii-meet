@@ -30,6 +30,8 @@ type Config struct {
 	MaxPerIPPerRoom   int // seats one public address may hold in one room (0 = MaxMembers)
 	FailBudget        int // failed joins, all addresses together, per FailInterval
 	FailInterval      time.Duration
+	ListMax           int           // entries in the public room list
+	SnapshotEvery     time.Duration // the list and counts are rebuilt at most this often
 	MemberTimeout     time.Duration // silence after which a member is dropped
 	RoomMaxAge        time.Duration // a room never lives longer than this
 	CreateBurst       int
@@ -66,6 +68,8 @@ func (c *Config) defaults() {
 	}
 	set(&c.MaxPerIPPerRoom, c.MaxMembers) // 0 = no limit beyond the room's size
 	set(&c.FailBudget, 100)
+	set(&c.ListMax, 200)
+	setd(&c.SnapshotEvery, 3*time.Second)
 	setd(&c.FailInterval, 10*time.Second)
 	setd(&c.MemberTimeout, 30*time.Second)
 	setd(&c.RoomMaxAge, 6*time.Hour)
@@ -112,6 +116,7 @@ type room struct {
 	rev     uint8
 	hash    uint32
 	max     int
+	public  bool
 	created time.Time
 	members []*member // members[0] is always the host
 	nextID  int       // member ids are never reused within a room
@@ -131,6 +136,8 @@ type Core struct {
 	full   bool // log full addresses (debug level only)
 	stats  Stats
 
+	snapMu     sync.Mutex
+	snap       *Snapshot
 	failStart  time.Time // start of the current failed-join window
 	failCount  int
 	failLogged bool
@@ -399,7 +406,8 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 	old := c.byAddr[src]
 	oldHost := old != nil && old.members[0].addr == src
 	if oldHost && old.mode == m.Mode && old.game == m.Game && old.rev == m.DiscRev &&
-		old.hash == m.PackHash && old.max == int(m.MaxPlayers) && old.members[0].local == m.Local {
+		old.hash == m.PackHash && old.max == int(m.MaxPlayers) && old.members[0].local == m.Local &&
+		old.public == (m.Flags&proto.CreatePublic != 0) {
 		old.members[0].lastSeen = now
 		return []Out{{src, c.created(old)}}
 	}
@@ -428,13 +436,13 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 	h := &member{id: 0, addr: src, local: m.Local, lastSeen: now}
 	randBytes(h.token[:])
 	r := &room{serial: c.serial, code: code, mode: m.Mode, game: m.Game, rev: m.DiscRev,
-		hash: m.PackHash, max: int(m.MaxPlayers), created: now, members: []*member{h}, nextID: 1}
+		hash: m.PackHash, max: int(m.MaxPlayers), public: m.Flags&proto.CreatePublic != 0, created: now, members: []*member{h}, nextID: 1}
 	c.rooms[code] = r
 	c.byAddr[src] = r
 	c.hosted[ip]++
 	c.stats.Created++
 	c.cfg.Logger.Info("room created", "room", r.serial, "mode", m.Mode, "game", string(m.Game[:]),
-		"max", r.max, "host", c.tag(src))
+		"max", r.max, "public", r.public, "host", c.tag(src))
 	return append(outs, Out{src, c.created(r)})
 }
 

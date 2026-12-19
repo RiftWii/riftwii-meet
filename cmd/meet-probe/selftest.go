@@ -55,7 +55,7 @@ var (
 // server, with several local sockets standing in for consoles. It returns
 // true when every step passed. The loopback steps and the burst of wrong
 // codes need a server started with roomy limits; see README.
-func runSelftest(server string, out io.Writer) bool {
+func runSelftest(server, httpURL string, out io.Writer) bool {
 	r := &runner{out: out}
 	quiet := func(string, ...any) {}
 	var all []*console
@@ -81,7 +81,7 @@ func runSelftest(server string, out io.Writer) bool {
 	}
 
 	// 1
-	cr, ec, err := H.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc)
+	cr, ec, err := H.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, false)
 	if !r.check("host creates a room and gets a code", cr != nil && proto.ValidCode(cr.Code) && cr.MemberID == 0,
 		"%s %v", errName(ec), err) {
 		return false
@@ -141,7 +141,7 @@ func runSelftest(server string, out io.Writer) bool {
 	r.check("a revision mismatch is refused with the right code", ec == proto.ErrRevisionMismatch, "%s %v", errName(ec), err)
 
 	// 6
-	n1, ec, err := N1.doCreate(proto.ModeNetplay, 0, 4, gGame, 0xA1B2C3D4, noLoc)
+	n1, ec, err := N1.doCreate(proto.ModeNetplay, 0, 4, gGame, 0xA1B2C3D4, noLoc, false)
 	if r.check("netplay host creates a room", n1 != nil, "%s %v", errName(ec), err) {
 		_, ec, err = N2.doJoin(n1.Code, proto.ModeNetplay, 0, gGame, 0x0BADF00D, noLoc)
 		r.check("netplay with a different pack hash is refused", ec == proto.ErrPackMismatch, "%s %v", errName(ec), err)
@@ -179,6 +179,8 @@ func runSelftest(server string, out io.Writer) bool {
 			limited = true
 		}
 	}
+	listChecks(r, server, httpURL, all, out)
+
 	r.check("a burst of wrong codes trips the rate limit", limited && wrong >= 1, "%d wrong codes answered, then no limit", wrong)
 	fmt.Fprintf(out, "     (%d wrong codes were answered before the limit)\n", wrong)
 	return r.fails == 0

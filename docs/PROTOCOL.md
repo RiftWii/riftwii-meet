@@ -99,7 +99,7 @@ well as by how each handler is written.
 
 ## Messages
 
-### Create (0x10), console to server, 43 bytes
+### Create (0x10), console to server, 44 bytes
 
 | Size | Field |
 |---|---|
@@ -110,10 +110,11 @@ well as by how each handler is written.
 | 1 | max players, 2 to 8, host included |
 | 4 | pack/settings hash. Netplay: its list fingerprint (any value). LAN play: must be 0 |
 | 6 | local |
+| 1 | flags: bit 0 = public (list the room in the Room list); all other bits must be 0. 0 is a private room, the default |
 
 Reply **Created**, or Error. A console that is already in a room is
 taken out of it first, except that a Create repeated by the host of an
-open room with the same settings (the reply was lost) gets the same
+open room with the same settings, the same local address and the same public flag (the reply was lost) gets the same
 Created again, and costs nothing: the room, its code and its members stay.
 
 ### Created (0x11), 44 bytes
@@ -309,6 +310,54 @@ an address in 10/8, 172.16/12, 192.168/16 or 169.254/16 with a non-zero
 port, and refuses anything else with Error 1, so a console cannot point
 others at a stranger's address. The server never sends anything to a
 reported local address, only to the public one it saw.
+
+## Room list
+
+Rooms created with the public flag appear in a read-only list for the
+RiftWii website and the Discord bot. A private room (the default) never
+appears in it or in any other output of the server. The list is plain HTTP
+JSON, served only when the server is started with `-http ADDR`; it is meant
+to sit behind an HTTPS reverse proxy (see deploy/DEPLOY.md). It is a
+separate listener from the UDP protocol and has no other function.
+
+`GET /v1/rooms` (and `HEAD`; every other method gets 405) returns:
+
+```json
+{"rooms":[
+  {"code":"KART-42QX","game":"GM4E01","rev":0,"mode":"lan","players":2,"max":4,"open_seconds":93},
+  {"code":"7MBD-RW3N","game":"RSBE01","rev":1,"mode":"netplay","players":1,"max":2,"open_seconds":12}
+]}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| code | string | the room code in display form, `KART-42QX`: what a player types |
+| game | string | the 6-character game ID |
+| rev | number | disc revision |
+| mode | string | `"lan"` (GameCube LAN play) or `"netplay"` |
+| players | number | members now in the room, host included |
+| max | number | seats |
+| open_seconds | number | how long the room has been open, as of when the list was built |
+
+- One entry per public room that is open. Rooms with a free seat come
+  first, oldest first; full ones follow. At most 200 entries (`-http-max-rooms`).
+- `?game=GM4E01` keeps only that game ID (exactly six letters or digits, else 400).
+- `GET /v1/stats` returns counts only: `{"rooms_open":3,"rooms_public":2,
+  "rooms_private":1,"players":5,"players_public":4,"players_private":1}`.
+- There is **no** address, port, member id, token, pack hash or any text a
+  player typed anywhere in the output. Rooms have no names. Clients should ignore
+  fields they do not know, in case one is added later.
+- The list is built from a snapshot at most every 3 seconds (`-http-refresh`),
+  so a room can take up to that long to appear or disappear, and
+  `open_seconds` can be that stale. Responses carry `Cache-Control:
+  public, max-age=10` and `Access-Control-Allow-Origin` set from
+  `-http-origin` (default `https://riftwii.github.io`; empty sends none).
+- Other paths get 404. Requests have read and write timeouts and small header limits.
+
+A code in the list is the room's secret in the sense that anyone who can
+read it can try to join; that is the point of a public room. The join
+checks (same game, revision and pack hash) and limits still apply. Hosts
+should only choose public when they want strangers.
 
 ## Guessing codes
 

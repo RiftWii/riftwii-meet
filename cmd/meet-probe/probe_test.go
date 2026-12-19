@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,29 +14,34 @@ import (
 	"github.com/RiftWii/riftwii-meet/meet"
 )
 
-func startServer(t *testing.T, cfg meet.Config) string {
+// startServer returns the UDP address and the HTTP list URL.
+func startServer(t *testing.T, cfg meet.Config) (string, string) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Skip("no loopback UDP:", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { meet.Serve(ctx, conn, meet.New(cfg)); close(done) }()
-	t.Cleanup(func() { cancel(); <-done; conn.Close() })
-	return conn.LocalAddr().String()
+	core := meet.New(cfg)
+	web := httptest.NewServer(meet.NewHTTPHandler(core, ""))
+	go func() { meet.Serve(ctx, conn, core); close(done) }()
+	t.Cleanup(func() { cancel(); <-done; conn.Close(); web.Close() })
+	return conn.LocalAddr().String(), web.URL
 }
 
 // The same limits the README gives for running the selftest.
-var roomy = meet.Config{CreateBurst: 20, JoinBurst: 100, JoinEvery: 100 * time.Millisecond, FailBudget: 1000}
+var roomy = meet.Config{CreateBurst: 20, JoinBurst: 100, JoinEvery: 100 * time.Millisecond, FailBudget: 1000,
+	SnapshotEvery: 200 * time.Millisecond}
 
 func TestSelftestPassesAgainstARealServer(t *testing.T) {
 	var out bytes.Buffer
-	ok := runSelftest(startServer(t, roomy), &out)
+	udp, web := startServer(t, roomy)
+	ok := runSelftest(udp, web, &out)
 	t.Log("\n" + out.String())
 	if !ok || strings.Contains(out.String(), "FAIL") {
 		t.Fatal("selftest failed")
 	}
-	if n := strings.Count(out.String(), "PASS"); n < 11 {
+	if n := strings.Count(out.String(), "PASS"); n < 16 {
 		t.Fatalf("only %d steps passed", n)
 	}
 }
@@ -43,7 +49,8 @@ func TestSelftestPassesAgainstARealServer(t *testing.T) {
 func TestSelftestFailsWhenTheLimitsAreTight(t *testing.T) {
 	// Default limits run out before the script does: it must say FAIL and return false.
 	var out bytes.Buffer
-	if runSelftest(startServer(t, meet.Config{}), &out) {
+	udp, web := startServer(t, meet.Config{})
+	if runSelftest(udp, web, &out) {
 		t.Fatalf("passed against default limits?\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "FAIL") {
@@ -64,5 +71,27 @@ func TestLocalTargetsOnlyWithTheFlag(t *testing.T) {
 	e = entryWith(4, "8.8.8.8", 53780) // not private: never probed
 	if n := len(targets(e)); n != 1 {
 		t.Fatalf("probed a public local address")
+	}
+}
+
+func TestRoomsCommandPrintsTheList(t *testing.T) {
+	udp, web := startServer(t, roomy)
+	c, err := newConsole("t", udp, func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	if _, ec, err := c.doCreate(1, 0, 4, gGame, 0, noLoc, true); err != nil || ec != 0 {
+		t.Fatal(ec, err)
+	}
+	var out bytes.Buffer
+	if !waitFor(5*time.Second, func() bool {
+		out.Reset()
+		return printRooms(web, "", &out) == 0 && strings.Contains(out.String(), "GM4E01")
+	}) {
+		t.Fatalf("list never showed the room:\n%s", out.String())
+	}
+	if printRooms("ftp://x", "", &out) == 0 || printRooms(web, "bad!", &out) == 0 {
+		t.Fatal("bad input accepted")
 	}
 }

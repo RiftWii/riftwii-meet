@@ -22,9 +22,10 @@ import (
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  meet-probe host -server ADDR -game GAMEID [-mode lan|netplay] [-pack HEX] [-rev N] [-max N] [-local IP:PORT]
+  meet-probe host -server ADDR -game GAMEID [-mode lan|netplay] [-pack HEX] [-rev N] [-max N] [-local IP:PORT] [-public]
   meet-probe join -server ADDR -code KART-42QX -game GAMEID [-mode lan|netplay] [-pack HEX] [-rev N] [-local IP:PORT]
-  meet-probe selftest -server ADDR`)
+  meet-probe selftest -server ADDR [-http URL]
+  meet-probe rooms -http URL [-game GAMEID]`)
 	os.Exit(2)
 }
 
@@ -38,13 +39,23 @@ func main() {
 	case "selftest":
 		fs := flag.NewFlagSet("selftest", flag.ExitOnError)
 		server := fs.String("server", "", "meeting server host:port")
+		httpURL := fs.String("http", "", "base URL of the room list (http://127.0.0.1:8781); without it the list steps are skipped")
 		fs.Parse(os.Args[2:])
 		if *server == "" {
 			usage()
 		}
-		if !runSelftest(*server, os.Stdout) {
+		if !runSelftest(*server, *httpURL, os.Stdout) {
 			os.Exit(1)
 		}
+	case "rooms":
+		fs := flag.NewFlagSet("rooms", flag.ExitOnError)
+		httpURL := fs.String("http", "", "base URL of the room list")
+		game := fs.String("game", "", "only this game ID")
+		fs.Parse(os.Args[2:])
+		if *httpURL == "" {
+			usage()
+		}
+		os.Exit(printRooms(*httpURL, *game, os.Stdout))
 	default:
 		usage()
 	}
@@ -71,6 +82,7 @@ func runRoom(role string, args []string) int {
 	pack := fs.String("pack", "", "pack/settings hash in hex (netplay)")
 	rev := fs.Uint("rev", 0, "disc revision")
 	max := fs.Uint("max", 4, "max players (host)")
+	public := fs.Bool("public", false, "list the room in the public room list (host)")
 	local := fs.String("local", "", "this console's own address as IP:PORT (a private address), if you want to report one")
 	codeS := fs.String("code", "", "room code (join)")
 	fs.Parse(args)
@@ -116,7 +128,7 @@ func runRoom(role string, args []string) int {
 	defer c.close()
 
 	if role == "host" {
-		_, ec, err := c.doCreate(mode, uint8(*rev), uint8(*max), g, hash, loc)
+		_, ec, err := c.doCreate(mode, uint8(*rev), uint8(*max), g, hash, loc, *public)
 		if err != nil || ec != 0 {
 			logf("create failed: %v %s", err, errName(ec))
 			return 1
