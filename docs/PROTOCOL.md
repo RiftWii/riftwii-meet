@@ -141,8 +141,10 @@ Created again, and costs nothing: the room, its code and its members stay.
 | 4 | pack/settings hash (0 for LAN) |
 | 6 | local |
 
-Reply **Joined** or Error. Joining again from the same address while
-already a member just repeats Joined.
+Reply **Joined** or Error. A console already seated in the room that sends
+the same Join again (its Joined was lost: same room, game, revision, pack
+and local address) gets the same Joined back before any rate or failure
+limit applies.
 
 ### Joined (0x13), 44 + 14 x peers bytes (at most 7 peers, 142 total)
 
@@ -150,7 +152,7 @@ already a member just repeats Joined.
 |---|---|
 | 8 | room code |
 | 16 | the member's token |
-| 1 | the member's id (1 to 7; lowest free) |
+| 1 | the member's id: 1 up to 255, handed out in order and never reused in a room (a delayed "gone" for one member can never be mistaken for a later one) |
 | 2 | member timeout, seconds |
 | 2 | keepalive interval, seconds |
 | 4 | public IPv4 |
@@ -221,9 +223,9 @@ reason 5 (17 bytes, less than the 33-byte request), and nothing about any room.
 | 1 | peer count |
 | 14 x n | peer entries: everyone else |
 
-### Leave (0x18), member to server, 31 bytes
+### Leave (0x18), member to server, 33 bytes
 
-Same fields as Keepalive (33 bytes). No reply. A joiner leaving tells the others
+Same fields as Keepalive. No reply. A joiner leaving tells the others
 with a Peer (gone). **The host leaving closes the room.** Send it before
 the game starts, since after that the console's socket belongs to the
 game.
@@ -248,10 +250,19 @@ maximum age (the other members get the room's reason too).
 ### Punch (0x1B), console to console, 26 bytes
 
 Never sent to the server (it drops it). Both consoles send it from the
-socket they used for the server, to every address in the peer entry
-(public, and local if the flag is set), about every 100 ms until one
-arrives, so each NAT opens a path for the other. The receiver answers once
-with flag bit 0 set.
+socket they used for the server to each peer, about every 100 ms, for at
+most 5 seconds, so each NAT opens a path for the other. Where to send:
+
+- **Peer entry without the same-NAT flag:** the public address and port
+  only.
+- **Peer entry with the same-NAT flag:** both the peer's local address
+  and its public address, in turn. Carrier-grade NAT can give different
+  households one public IP, so the local address may not reach the peer;
+  keep probing the public address as well.
+
+A console never sends a Punch to a local address without the flag (see
+Local addresses). The receiver answers each Punch it gets with a Punch
+with flag bit 0 set, to the address the Punch came from.
 
 | Size | Field |
 |---|---|
@@ -261,24 +272,36 @@ with flag bit 0 set.
 | 8 | nonce, echoed in the reply |
 
 The path is open when a Punch with your nonce comes back, or any Punch
-from that peer arrives. After that the game or netplay code takes the
-socket over. It uses its own kinds (1 to 4) or its own magic.
+from that peer arrives. Use the address it came from from then on.
+
+**Handing the socket over.** After the path is open, the game or netplay
+code takes the socket over. It uses its own kinds (1 to 4) or its own
+magic. A peer whose last reply was lost may still be sending Punch, so:
+
+- before it hands over, a console keeps answering Punch for a grace
+  period of 2 seconds after its path opened (and may take longer if it
+  has not yet been answered itself), and
+- the in-game receiver, on both the GameCube LAN and netplay sides,
+  must drop a datagram of kind 0x1B silently, with no reply and no error.
+
+The prober gives up after its 5 seconds. Punch carries nothing that has to
+be acted on after the path is open.
 
 ## Local addresses
 
 Two consoles behind one router share a public IP, and many routers do
 not send traffic from inside back to their own public address (no
 hairpin NAT). When two members have the same public IP the server sets
-flag bit 2 (same NAT) in their entries for each other, and consoles
-should then send to the local address from the entry, not the public one.
-Consoles on different networks use the public address (and may try the
-local one as well, which costs nothing).
+flag bit 2 (same NAT) in their entries for each other. Consoles then probe
+the local address from the entry **and** the public one (see Punch).
+Without the flag, a console uses the public address only and never probes
+the peer's local address.
 
 **Consoles must treat a peer's local address as hostile input.** Any
 member can put any private address in it. A console punches a peer's local
 address only when the entry has the same-NAT flag set, only to the port
-that peer reported, and gives up after a short time (a few seconds of
-tries), never sending anything else there. Public addresses and ports are
+that peer reported, and gives up after a short time (5 seconds), never
+sending anything else there. Public addresses and ports are
 the ones the server saw and are safe to punch.
 
 The local address is unverified. The server accepts only `0.0.0.0:0` or

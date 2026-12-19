@@ -4,6 +4,7 @@ package meet
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -96,10 +97,18 @@ func TestTwoClientsOverLoopback(t *testing.T) {
 	}
 
 	// The server relays nothing: arbitrary data from the guest reaches nobody.
-	guest.c.Write([]byte("game data that must never be forwarded"))
-	host.c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	if n, err := host.c.Read(make([]byte, 512)); err == nil {
+	if _, err := guest.c.Write([]byte("game data that must never be forwarded")); err != nil {
+		t.Fatal("probe write:", err)
+	}
+	if err := host.c.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal("deadline:", err)
+	}
+	n, err := host.c.Read(make([]byte, 512))
+	var ne net.Error
+	if err == nil {
 		t.Fatalf("host received %d unexpected bytes", n)
+	} else if !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("host read failed for another reason than a timeout: %v", err)
 	}
 
 	host.send(&proto.Leave{Code: created.Code, Token: created.Token})
@@ -116,4 +125,25 @@ func TestTwoClientsOverLoopback(t *testing.T) {
 	}
 	<-done
 	conn.Close()
+}
+
+// A socket error while the parent context is live must still end Serve,
+// and a cancel with the socket open must send the shutdown notices.
+func TestServeEndsOnSocketError(t *testing.T) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Skip(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Serve(context.Background(), conn, New(Config{})) }()
+	time.Sleep(50 * time.Millisecond)
+	conn.Close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("no error reported")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not return after the socket closed")
+	}
 }

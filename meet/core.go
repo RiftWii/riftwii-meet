@@ -12,6 +12,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"net/netip"
 	"sync"
 	"time"
@@ -113,6 +114,7 @@ type room struct {
 	max     int
 	created time.Time
 	members []*member // members[0] is always the host
+	nextID  int       // member ids are never reused within a room
 }
 
 // Core is the whole server state. All methods are safe for concurrent use.
@@ -291,12 +293,31 @@ func (r *room) find(id uint8) *member {
 	return nil
 }
 
-func (c *Core) timeoutS() uint16 { return uint16(c.cfg.MemberTimeout / time.Second) }
-func (c *Core) keepaliveS() uint16 {
-	if k := uint16(c.cfg.MemberTimeout / time.Second / 3); k >= 1 {
-		return k
+func clampS(d time.Duration) uint16 {
+	if s := d / time.Second; s >= 1 {
+		if s > 65535 {
+			return 65535
+		}
+		return uint16(s)
 	}
 	return 1
+}
+
+func (c *Core) timeoutS() uint16 { return clampS(c.cfg.MemberTimeout) }
+
+// Validate checks settings that would otherwise wrap or round to zero on
+// the wire. The server refuses to start with a bad value.
+func (c Config) Validate() error {
+	if c.MemberTimeout != 0 && (c.MemberTimeout < 3*time.Second || c.MemberTimeout > 65535*time.Second) {
+		return fmt.Errorf("member timeout %v out of range: 3s to 65535s", c.MemberTimeout)
+	}
+	if c.MaxMembers != 0 && (c.MaxMembers < 2 || c.MaxMembers > proto.MaxPeers+1) {
+		return fmt.Errorf("max members %d out of range: 2 to %d", c.MaxMembers, proto.MaxPeers+1)
+	}
+	return nil
+}
+func (c *Core) keepaliveS() uint16 {
+	return clampS(c.cfg.MemberTimeout / 3)
 }
 
 // Handle processes one datagram from src and returns what to send.
@@ -366,38 +387,48 @@ func (c *Core) enforce(src netip.AddrPort, in int, verified bool, outs []Out) []
 
 func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Out {
 	ip := src.Addr()
+	// Validate first: an invalid request is never a retry, and still costs a token.
+	if (m.Mode != proto.ModeLAN && m.Mode != proto.ModeNetplay) ||
+		(m.Mode == proto.ModeLAN && m.PackHash != 0) ||
+		int(m.MaxPlayers) < 2 || int(m.MaxPlayers) > c.cfg.MaxMembers || !localOK(m.Local) {
+		c.create.allow(ip, now)
+		return errOut(src, proto.KindCreate, proto.ErrBadRequest)
+	}
 	// A retransmitted Create (its reply was lost) from the host of an open
 	// room with the same settings gets the same Created, free of charge.
-	if r := c.byAddr[src]; r != nil && r.members[0].addr == src && r.mode == m.Mode && r.game == m.Game &&
-		r.rev == m.DiscRev && r.hash == m.PackHash && r.max == int(m.MaxPlayers) {
-		r.members[0].lastSeen = now
-		return []Out{{src, c.created(r)}}
+	old := c.byAddr[src]
+	oldHost := old != nil && old.members[0].addr == src
+	if oldHost && old.mode == m.Mode && old.game == m.Game && old.rev == m.DiscRev &&
+		old.hash == m.PackHash && old.max == int(m.MaxPlayers) && old.members[0].local == m.Local {
+		old.members[0].lastSeen = now
+		return []Out{{src, c.created(old)}}
 	}
 	if !c.create.allow(ip, now) {
 		return errOut(src, proto.KindCreate, proto.ErrRateLimited)
 	}
-	if (m.Mode != proto.ModeLAN && m.Mode != proto.ModeNetplay) ||
-		(m.Mode == proto.ModeLAN && m.PackHash != 0) ||
-		int(m.MaxPlayers) < 2 || int(m.MaxPlayers) > c.cfg.MaxMembers || !localOK(m.Local) {
-		return errOut(src, proto.KindCreate, proto.ErrBadRequest)
+	// Every refusal comes before the console leaves its current room. If it
+	// hosts that room, the room is about to close, so it frees a slot.
+	hosted, rooms := c.hosted[ip], len(c.rooms)
+	if oldHost {
+		hosted--
+		rooms--
 	}
-	// A console is in one room at a time: leaving the old one first.
-	outs := c.removeAddr(src)
-	if c.hosted[ip] >= c.cfg.MaxRoomsPerIP {
-		return append(outs, errOut(src, proto.KindCreate, proto.ErrAddressRooms)...)
+	if hosted >= c.cfg.MaxRoomsPerIP {
+		return errOut(src, proto.KindCreate, proto.ErrAddressRooms)
 	}
-	if len(c.rooms) >= c.cfg.MaxRooms {
-		return append(outs, errOut(src, proto.KindCreate, proto.ErrServerBusy)...)
+	if rooms >= c.cfg.MaxRooms {
+		return errOut(src, proto.KindCreate, proto.ErrServerBusy)
 	}
 	code, ok := c.newCode()
 	if !ok {
-		return append(outs, errOut(src, proto.KindCreate, proto.ErrServerBusy)...)
+		return errOut(src, proto.KindCreate, proto.ErrServerBusy)
 	}
+	outs := c.removeAddr(src) // a console is in one room at a time
 	c.serial++
 	h := &member{id: 0, addr: src, local: m.Local, lastSeen: now}
 	randBytes(h.token[:])
 	r := &room{serial: c.serial, code: code, mode: m.Mode, game: m.Game, rev: m.DiscRev,
-		hash: m.PackHash, max: int(m.MaxPlayers), created: now, members: []*member{h}}
+		hash: m.PackHash, max: int(m.MaxPlayers), created: now, members: []*member{h}, nextID: 1}
 	c.rooms[code] = r
 	c.byAddr[src] = r
 	c.hosted[ip]++
@@ -417,6 +448,18 @@ func (c *Core) created(r *room) []byte {
 
 func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 	ip := src.Addr()
+	// An exact retry from a console already seated here (its Joined was
+	// lost) is answered before any limit: it asks for nothing new. Only a
+	// request that matches the room and the seat's own local hint counts.
+	if r := c.rooms[m.Code]; r != nil && localOK(m.Local) && m.Mode == r.mode && m.Game == r.game &&
+		m.DiscRev == r.rev && m.PackHash == r.hash {
+		for _, mm := range r.members {
+			if mm.addr == src && mm.local == m.Local {
+				mm.lastSeen = now
+				return []Out{{src, c.joined(r, mm)}}
+			}
+		}
+	}
 	if !c.join.allow(ip, now) {
 		return errOut(src, proto.KindJoin, proto.ErrRateLimited)
 	}
@@ -460,8 +503,7 @@ func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 	case m.PackHash != r.hash:
 		return fail(proto.ErrPackMismatch, true)
 	}
-	// A console already seated here asking again (its reply was lost) gets
-	// the same answer. Its address and local hint are not changed.
+	// Seated here with a different local hint: the seat keeps its own.
 	for _, mm := range r.members {
 		if mm.addr == src {
 			mm.lastSeen = now
@@ -482,11 +524,14 @@ func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 	if same >= c.cfg.MaxPerIPPerRoom {
 		return fail(proto.ErrAddressMembers, false)
 	}
-	outs := c.removeAddr(src) // a console is in one room at a time
-	id := uint8(0)
-	for r.find(id) != nil {
-		id++
+	// Ids are never reused in a room, so a delayed "gone" for an old member
+	// can never be taken for a newcomer. A room that has used all 255 is spent.
+	if r.nextID > 255 {
+		return fail(proto.ErrRoomFull, false)
 	}
+	outs := c.removeAddr(src) // a console is in one room at a time
+	id := uint8(r.nextID)
+	r.nextID++
 	nm := &member{id: id, addr: src, local: m.Local, lastSeen: now}
 	randBytes(nm.token[:])
 	// Introduce the newcomer to everyone already in the room, and only them.

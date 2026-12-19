@@ -17,7 +17,7 @@ const (
 	Version   = 1
 	HeaderLen = 8
 	// MaxDatagram is the largest datagram the server will ever read or
-	// build. The largest real message (Joined with 7 peers) is 140 bytes.
+	// build. The largest real message (Joined with 7 peers) is 142 bytes.
 	MaxDatagram = 256
 	// MinRequest is the smallest datagram the server answers at all. The
 	// Challenge reply is exactly this size, so no reply to an unverified

@@ -32,7 +32,7 @@ Common flags (`./riftwii-meet -h` lists all): `-listen`, `-log-level`
 (`debug` also logs full addresses), `-max-rooms`, `-max-rooms-per-ip`,
 `-max-members`, `-max-per-ip-per-room` (seats one public address may hold in
 a room; 0, the default, means as many as the room has, so consoles behind
-one router can all join), `-member-timeout`, `-room-max-age`,
+one router can all join), `-member-timeout` (3 s to 65535 s; the server refuses to start outside that), `-room-max-age`,
 `-create-burst`, `-create-interval`, `-join-burst`, `-join-interval`,
 `-fail-budget` and `-fail-interval` (global limit on wrong room codes).
 
