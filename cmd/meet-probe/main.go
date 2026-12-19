@@ -67,8 +67,8 @@ func parseLocal(s string) (proto.Local, error) {
 		return l, nil
 	}
 	ap, err := parseAddrPort(s)
-	if err != nil || !ap.Addr().Is4() {
-		return l, fmt.Errorf("-local must be an IPv4 address and port: %q", s)
+	if err != nil || !ap.Addr().Is4() || !(ap.Addr().IsPrivate() || ap.Addr().IsLinkLocalUnicast()) {
+		return l, fmt.Errorf("-local must be a private IPv4 address and port, like 192.168.1.20:53780: %q", s)
 	}
 	l.IP, l.Port = ap.Addr().As4(), ap.Port()
 	return l, nil
@@ -83,7 +83,8 @@ func runRoom(role string, args []string) int {
 	rev := fs.Uint("rev", 0, "disc revision")
 	max := fs.Uint("max", 4, "max players (host)")
 	public := fs.Bool("public", false, "list the room in the public room list (host)")
-	local := fs.String("local", "", "this console's own address as IP:PORT (a private address), if you want to report one")
+	local := fs.String("local", "", "report this LAN address as IP:PORT (a private IPv4) and bind the socket to that port; default: this machine's own LAN address and the socket's real port")
+	noLocal := fs.Bool("no-local", false, "report no local address")
 	codeS := fs.String("code", "", "room code (join)")
 	fs.Parse(args)
 	if *server == "" || len(*game) != proto.GameIDLen {
@@ -113,19 +114,35 @@ func runRoom(role string, args []string) int {
 		}
 		hash = uint32(v)
 	}
-	loc, err := parseLocal(*local)
+	if *noLocal && *local != "" {
+		fmt.Fprintln(os.Stderr, "-local and -no-local together make no sense")
+		return 2
+	}
+	want, err := parseLocal(*local)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
 	t0 := time.Now()
 	logf := func(f string, a ...any) { fmt.Printf("[+%6.3fs] %s\n", time.Since(t0).Seconds(), fmt.Sprintf(f, a...)) }
-	c, err := newConsole(role, *server, logf)
+	c, err := newConsoleOn(role, *server, want.Port, logf)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	defer c.close()
+	var loc proto.Local // reported as the socket really is, never a made-up port
+	switch {
+	case *noLocal:
+	case *local != "":
+		loc = proto.Local{IP: want.IP, Port: c.localPort()}
+	default:
+		if l, ok := c.lanLocal(); ok {
+			loc = l
+		} else {
+			logf("no private LAN address found for the route to the server: reporting none")
+		}
+	}
 
 	if role == "host" {
 		_, ec, err := c.doCreate(mode, uint8(*rev), uint8(*max), g, hash, loc, *public)

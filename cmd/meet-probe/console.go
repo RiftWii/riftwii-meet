@@ -53,11 +53,17 @@ type console struct {
 }
 
 func newConsole(name, server string, logf func(string, ...any)) (*console, error) {
+	return newConsoleOn(name, server, 0, logf)
+}
+
+// newConsoleOn binds the console's one socket to port (0: any), so an
+// address reported to the server can be true.
+func newConsoleOn(name, server string, port uint16, logf func(string, ...any)) (*console, error) {
 	sa, err := net.ResolveUDPAddr("udp4", server)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: int(port)})
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +73,31 @@ func newConsole(name, server string, logf func(string, ...any)) (*console, error
 		known: map[netip.AddrPort]uint8{}}
 	go c.readLoop()
 	return c, nil
+}
+
+// lanLocal finds this machine's own IPv4 address on the interface that
+// reaches the server (a UDP "connect" sends nothing) and pairs it with the
+// socket's real port, as a Wii would. It reports nothing unless the address
+// is private (or link-local).
+func (c *console) lanLocal() (proto.Local, bool) {
+	probe, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(c.server))
+	if err != nil {
+		return proto.Local{}, false
+	}
+	defer probe.Close()
+	ua, ok := probe.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return proto.Local{}, false
+	}
+	ip, ok := netip.AddrFromSlice(ua.IP)
+	if !ok || !ip.Unmap().Is4() {
+		return proto.Local{}, false
+	}
+	ip = ip.Unmap()
+	if !ip.IsPrivate() && !ip.IsLinkLocalUnicast() {
+		return proto.Local{}, false
+	}
+	return proto.Local{IP: ip.As4(), Port: c.localPort()}, true
 }
 
 func (c *console) close()            { c.conn.Close() }
@@ -271,8 +302,8 @@ func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32,
 		c.code, c.id, c.token, c.keepaliveS, c.inRoom = m.Code, m.MemberID, m.Token, m.KeepaliveS, true
 		c.peers, c.gone, c.known, c.closed = map[uint8]*peer{}, map[uint8]bool{}, map[netip.AddrPort]uint8{}, nil
 		c.mu.Unlock()
-		c.logf("%s: created room %s in %v; the server sees us as %s", c.name, proto.FormatCode(m.Code),
-			time.Since(t0).Round(time.Millisecond), addrOf(m.PubIP, m.PubPort))
+		c.logf("%s: created room %s in %v; the server sees us as %s; reporting local %s", c.name, proto.FormatCode(m.Code),
+			time.Since(t0).Round(time.Millisecond), addrOf(m.PubIP, m.PubPort), localStr(local))
 		return m, 0, nil
 	case *proto.Error:
 		return nil, m.Code, nil
@@ -297,8 +328,8 @@ func (c *console) doJoin(code proto.Code, mode, rev uint8, game proto.GameID, ha
 		}
 		c.code, c.id, c.token, c.keepaliveS, c.inRoom = m.Code, m.MemberID, m.Token, m.KeepaliveS, true
 		c.mu.Unlock()
-		c.logf("%s: joined %s as member %d in %v; the server sees us as %s", c.name, proto.FormatCode(m.Code),
-			m.MemberID, time.Since(t0).Round(time.Millisecond), addrOf(m.PubIP, m.PubPort))
+		c.logf("%s: joined %s as member %d in %v; the server sees us as %s; reporting local %s", c.name, proto.FormatCode(m.Code),
+			m.MemberID, time.Since(t0).Round(time.Millisecond), addrOf(m.PubIP, m.PubPort), localStr(local))
 		for _, e := range m.Peers {
 			c.updateEntry(e)
 		}
@@ -387,4 +418,11 @@ func entryWith(flags uint8, localIP string, port uint16) proto.PeerEntry {
 	ip := netip.MustParseAddr(localIP).As4()
 	return proto.PeerEntry{ID: 1, Flags: flags, PubIP: [4]byte{1, 2, 3, 4}, PubPort: 5000,
 		Local: proto.Local{IP: ip, Port: port}}
+}
+
+func localStr(l proto.Local) string {
+	if l.IP == [4]byte{} {
+		return "none"
+	}
+	return addrOf(l.IP, l.Port).String()
 }

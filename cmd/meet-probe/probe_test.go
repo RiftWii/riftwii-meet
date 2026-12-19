@@ -95,3 +95,32 @@ func TestRoomsCommandPrintsTheList(t *testing.T) {
 		t.Fatal("bad input accepted")
 	}
 }
+
+func TestLocalAddressIsTheSocketsOwn(t *testing.T) {
+	udp, _ := startServer(t, roomy)
+	c, err := newConsole("t", udp, func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A loopback route has no private LAN address: nothing is reported.
+	if l, ok := c.lanLocal(); ok {
+		t.Fatalf("reported %v for a loopback server", l)
+	}
+	port := c.localPort()
+	c.close()
+	// -local binds the socket to the port asked for.
+	c2, err := newConsoleOn("t", udp, port, func(string, ...any) {})
+	if err != nil {
+		t.Skip("port taken again:", err)
+	}
+	defer c2.close()
+	if c2.localPort() != port {
+		t.Fatalf("bound %d, asked for %d", c2.localPort(), port)
+	}
+	if _, err := parseLocal("8.8.8.8:5"); err == nil {
+		t.Fatal("public -local accepted")
+	}
+	if l, err := parseLocal("192.168.1.20:53780"); err != nil || l.Port != 53780 {
+		t.Fatalf("%v %v", l, err)
+	}
+}
