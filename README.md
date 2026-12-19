@@ -1,0 +1,47 @@
+# riftwii-meet
+
+The meeting server for [RiftWii](https://github.com/KakarottoCake/Riftwii).
+It lets two or more Wiis find each other over the internet without
+router port forwarding.
+
+**What it does:** hands out short room codes, checks that everyone in a
+room has the same game, disc revision and (for netplay) mod list, and tells
+each console the others' public address and port so they can open a direct
+path (UDP hole punching). One server serves both GameCube LAN play (the
+Broadband Adapter, RiftWii issue 794) and netplay (PR 799).
+
+**What it does not do:** it is **not a relay**. It never forwards a game
+packet, ever; consoles talk to each other directly. When a router makes a
+direct path impossible, the player uses "Host over the internet" with a
+forwarded port instead. It keeps no accounts and no database; rooms live in
+memory and vanish on restart. It never replies with more bytes than an
+unverified address sent it, and it logs no IP addresses at the default level.
+
+The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## Build and run
+
+Needs Go 1.22 or later.
+
+```sh
+make build            # static binary: ./riftwii-meet
+./riftwii-meet -listen :53781
+```
+
+Common flags (`./riftwii-meet -h` lists all): `-listen`, `-log-level`
+(`debug` also logs full addresses), `-max-rooms`, `-max-rooms-per-ip`,
+`-max-members`, `-member-timeout`, `-room-max-age`, `-create-burst`,
+`-create-interval`, `-join-burst`, `-join-interval`.
+
+Default UDP port is 53781 (the Wii's LAN port is 53780). To run it on a
+server, see [deploy/DEPLOY.md](deploy/DEPLOY.md).
+
+## Test
+
+```sh
+make test             # go vet, go test -race, a short fuzz run of the decoder
+```
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
