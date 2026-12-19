@@ -23,17 +23,19 @@ import (
 
 // Config holds every limit. Zero values are replaced by defaults.
 type Config struct {
-	MaxRooms          int           // rooms in total
-	MaxRoomsPerIP     int           // rooms one address may host
-	MaxMembers        int           // seats in a room, host included (2..8)
-	MaxPerIPPerRoom   int           // seats one public address may hold in one room
+	MaxRooms          int // rooms in total
+	MaxRoomsPerIP     int // rooms one address may host
+	MaxMembers        int // seats in a room, host included (2..8)
+	MaxPerIPPerRoom   int // seats one public address may hold in one room (0 = MaxMembers)
+	FailBudget        int // failed joins, all addresses together, per FailInterval
+	FailInterval      time.Duration
 	MemberTimeout     time.Duration // silence after which a member is dropped
 	RoomMaxAge        time.Duration // a room never lives longer than this
 	CreateBurst       int
 	CreateEvery       time.Duration // one create token per this long
 	JoinBurst         int
 	JoinEvery         time.Duration
-	JoinFailCost      float64 // extra tokens a failed join costs
+	JoinFailCost      float64 // extra tokens a failed code guess costs
 	MaxLimiterEntries int
 	CookieLife        time.Duration // a cookie is valid for 1x to 2x this
 	Logger            *slog.Logger
@@ -61,7 +63,9 @@ func (c *Config) defaults() {
 	if c.MaxMembers > proto.MaxPeers+1 {
 		c.MaxMembers = proto.MaxPeers + 1
 	}
-	set(&c.MaxPerIPPerRoom, 2)
+	set(&c.MaxPerIPPerRoom, c.MaxMembers) // 0 = no limit beyond the room's size
+	set(&c.FailBudget, 100)
+	setd(&c.FailInterval, 10*time.Second)
 	setd(&c.MemberTimeout, 30*time.Second)
 	setd(&c.RoomMaxAge, 6*time.Hour)
 	set(&c.CreateBurst, 3)
@@ -124,6 +128,11 @@ type Core struct {
 	serial uint64
 	full   bool // log full addresses (debug level only)
 	stats  Stats
+
+	failStart  time.Time // start of the current failed-join window
+	failCount  int
+	failLogged bool
+	limSweep   time.Time
 }
 
 // Stats are counters for tests and the debug log.
@@ -176,14 +185,15 @@ func (c *Core) tag(a netip.AddrPort) string {
 	return "h" + hex.EncodeToString(h.Sum(nil)[:3])
 }
 
-func (c *Core) cookie(a netip.AddrPort, window int64) proto.Cookie {
+func (c *Core) cookie(a netip.AddrPort, kind byte, window int64) proto.Cookie {
 	h := hmac.New(sha256.New, c.secret[:])
 	ip := a.Addr().As4()
 	h.Write([]byte("cookie"))
 	h.Write(ip[:])
-	var b [10]byte
+	var b [11]byte
 	binary.BigEndian.PutUint16(b[:2], a.Port())
-	binary.BigEndian.PutUint64(b[2:], uint64(window))
+	b[2] = kind // a Join cookie is no good for a Create, and the other way round
+	binary.BigEndian.PutUint64(b[3:], uint64(window))
 	h.Write(b[:])
 	var out proto.Cookie
 	copy(out[:], h.Sum(nil))
@@ -192,10 +202,10 @@ func (c *Core) cookie(a netip.AddrPort, window int64) proto.Cookie {
 
 func (c *Core) window(now time.Time) int64 { return now.UnixNano() / int64(c.cfg.CookieLife) }
 
-func (c *Core) cookieValid(a netip.AddrPort, ck proto.Cookie, now time.Time) bool {
+func (c *Core) cookieValid(a netip.AddrPort, kind byte, ck proto.Cookie, now time.Time) bool {
 	w := c.window(now)
 	for _, win := range [2]int64{w, w - 1} {
-		want := c.cookie(a, win)
+		want := c.cookie(a, kind, win)
 		if subtle.ConstantTimeCompare(want[:], ck[:]) == 1 {
 			return true
 		}
@@ -281,8 +291,13 @@ func (r *room) find(id uint8) *member {
 	return nil
 }
 
-func (c *Core) timeoutS() uint16   { return uint16(c.cfg.MemberTimeout / time.Second) }
-func (c *Core) keepaliveS() uint16 { return uint16(c.cfg.MemberTimeout / time.Second / 3) }
+func (c *Core) timeoutS() uint16 { return uint16(c.cfg.MemberTimeout / time.Second) }
+func (c *Core) keepaliveS() uint16 {
+	if k := uint16(c.cfg.MemberTimeout / time.Second / 3); k >= 1 {
+		return k
+	}
+	return 1
+}
 
 // Handle processes one datagram from src and returns what to send.
 // Datagrams that are not valid requests are dropped without a reply.
@@ -304,11 +319,11 @@ func (c *Core) Handle(src netip.AddrPort, pkt []byte) []Out {
 	var outs []Out
 	switch m := msg.(type) {
 	case *proto.Create:
-		if verified = c.cookieValid(src, m.Cookie, now); verified {
+		if verified = c.cookieValid(src, proto.KindCreate, m.Cookie, now); verified {
 			outs = c.doCreate(src, m, now)
 		}
 	case *proto.Join:
-		if verified = c.cookieValid(src, m.Cookie, now); verified {
+		if verified = c.cookieValid(src, proto.KindJoin, m.Cookie, now); verified {
 			outs = c.doJoin(src, m, now)
 		}
 	case *proto.Keepalive:
@@ -323,7 +338,7 @@ func (c *Core) Handle(src netip.AddrPort, pkt []byte) []Out {
 	case *proto.Create, *proto.Join:
 		if !verified {
 			c.stats.Challenges++
-			ck := c.cookie(src, c.window(now))
+			ck := c.cookie(src, msg.Kind(), c.window(now))
 			outs = []Out{{src, proto.Encode(&proto.Challenge{Cookie: ck})}}
 		}
 	}
@@ -351,6 +366,13 @@ func (c *Core) enforce(src netip.AddrPort, in int, verified bool, outs []Out) []
 
 func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Out {
 	ip := src.Addr()
+	// A retransmitted Create (its reply was lost) from the host of an open
+	// room with the same settings gets the same Created, free of charge.
+	if r := c.byAddr[src]; r != nil && r.members[0].addr == src && r.mode == m.Mode && r.game == m.Game &&
+		r.rev == m.DiscRev && r.hash == m.PackHash && r.max == int(m.MaxPlayers) {
+		r.members[0].lastSeen = now
+		return []Out{{src, c.created(r)}}
+	}
 	if !c.create.allow(ip, now) {
 		return errOut(src, proto.KindCreate, proto.ErrRateLimited)
 	}
@@ -382,10 +404,15 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 	c.stats.Created++
 	c.cfg.Logger.Info("room created", "room", r.serial, "mode", m.Mode, "game", string(m.Game[:]),
 		"max", r.max, "host", c.tag(src))
-	return append(outs, Out{src, proto.Encode(&proto.Created{
-		Code: code, Token: h.token, MemberID: 0, MaxPlayers: uint8(r.max),
+	return append(outs, Out{src, c.created(r)})
+}
+
+func (c *Core) created(r *room) []byte {
+	h := r.members[0]
+	return proto.Encode(&proto.Created{
+		Code: r.code, Token: h.token, MemberID: 0, MaxPlayers: uint8(r.max),
 		TimeoutS: c.timeoutS(), KeepaliveS: c.keepaliveS(),
-		PubIP: ip.As4(), PubPort: src.Port()})})
+		PubIP: h.addr.Addr().As4(), PubPort: h.addr.Port()})
 }
 
 func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
@@ -393,45 +420,58 @@ func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 	if !c.join.allow(ip, now) {
 		return errOut(src, proto.KindJoin, proto.ErrRateLimited)
 	}
-	fail := func(code uint8) []Out {
-		c.join.penalize(ip, now, c.cfg.JoinFailCost)
+	// Past the global budget of failed joins nobody may try for a moment:
+	// the guard against guessing codes from many addresses at once.
+	if now.Sub(c.failStart) >= c.cfg.FailInterval {
+		c.failStart, c.failCount, c.failLogged = now, 0, false
+	}
+	if c.failCount >= c.cfg.FailBudget {
+		if !c.failLogged {
+			c.failLogged = true
+			c.cfg.Logger.Warn("too many failed joins, refusing joins briefly", "budget", c.cfg.FailBudget)
+		}
+		return errOut(src, proto.KindJoin, proto.ErrServerBusy)
+	}
+	// fail refuses a join. guess is true for refusals a code-guesser earns
+	// (no such room, mismatches); a full room or a seat limit is not one.
+	fail := func(code uint8, guess bool) []Out {
+		if guess {
+			c.join.penalize(ip, now, c.cfg.JoinFailCost)
+			c.failCount++
+		}
 		c.stats.Refused++
 		c.cfg.Logger.Info("join refused", "reason", code, "from", c.tag(src))
 		return errOut(src, proto.KindJoin, code)
 	}
 	if !localOK(m.Local) {
-		return fail(proto.ErrBadRequest)
+		return fail(proto.ErrBadRequest, true)
 	}
 	r := c.rooms[m.Code]
 	if r == nil {
-		return fail(proto.ErrNoSuchRoom)
+		return fail(proto.ErrNoSuchRoom, true)
 	}
 	switch {
 	case m.Mode != r.mode:
-		return fail(proto.ErrModeMismatch)
+		return fail(proto.ErrModeMismatch, true)
 	case m.Game != r.game:
-		return fail(proto.ErrGameMismatch)
+		return fail(proto.ErrGameMismatch, true)
 	case m.DiscRev != r.rev:
-		return fail(proto.ErrRevisionMismatch)
+		return fail(proto.ErrRevisionMismatch, true)
 	case m.PackHash != r.hash:
-		return fail(proto.ErrPackMismatch)
+		return fail(proto.ErrPackMismatch, true)
 	}
 	// A console already seated here asking again (its reply was lost) gets
 	// the same answer. Its address and local hint are not changed.
-	if old := c.byAddr[src]; old == r {
-		for _, mm := range r.members {
-			if mm.addr == src {
-				mm.lastSeen = now
-				return []Out{{src, c.joined(r, mm)}}
-			}
+	for _, mm := range r.members {
+		if mm.addr == src {
+			mm.lastSeen = now
+			return []Out{{src, c.joined(r, mm)}}
 		}
 	}
-	var outs []Out
-	if old := c.byAddr[src]; old != nil {
-		outs = c.removeAddr(src)
-	}
+	// Every check of the target room comes before the console leaves the
+	// room it is in now, so a refused join costs it nothing.
 	if len(r.members) >= r.max {
-		return append(outs, fail(proto.ErrRoomFull)...)
+		return fail(proto.ErrRoomFull, false)
 	}
 	same := 0
 	for _, mm := range r.members {
@@ -440,8 +480,9 @@ func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 		}
 	}
 	if same >= c.cfg.MaxPerIPPerRoom {
-		return append(outs, fail(proto.ErrAddressMembers)...)
+		return fail(proto.ErrAddressMembers, false)
 	}
+	outs := c.removeAddr(src) // a console is in one room at a time
 	id := uint8(0)
 	for r.find(id) != nil {
 		id++
@@ -560,23 +601,29 @@ func (c *Core) Sweep() []Out {
 	for _, r := range c.snapshotRooms() {
 		if now.Sub(r.created) > c.cfg.RoomMaxAge {
 			c.stats.Expired++
+			outs = append(outs, Out{r.members[0].addr, proto.Encode(&proto.Closed{Code: r.code, Reason: proto.ClosedExpired})})
 			outs = append(outs, c.removeMember(r, r.members[0], proto.ClosedExpired)...)
 			continue
 		}
 		host := r.members[0]
 		if now.Sub(host.lastSeen) > c.cfg.MemberTimeout {
 			c.stats.Expired++
+			outs = append(outs, Out{host.addr, proto.Encode(&proto.Closed{Code: r.code, Reason: proto.ClosedHostTimeout})})
 			outs = append(outs, c.removeMember(r, host, proto.ClosedHostTimeout)...)
 			continue
 		}
 		for _, m := range append([]*member(nil), r.members[1:]...) {
 			if now.Sub(m.lastSeen) > c.cfg.MemberTimeout {
+				outs = append(outs, Out{m.addr, proto.Encode(&proto.Closed{Code: r.code, Reason: proto.ClosedRemoved})})
 				outs = append(outs, c.removeMember(r, m, 0)...)
 			}
 		}
 	}
-	c.create.sweep(now)
-	c.join.sweep(now)
+	if now.Sub(c.limSweep) >= time.Second { // limiter tables are swept here only, never per packet
+		c.limSweep = now
+		c.create.sweep(now, c.cfg.Logger, "create")
+		c.join.sweep(now, c.cfg.Logger, "join")
+	}
 	return outs
 }
 

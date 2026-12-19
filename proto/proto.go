@@ -83,13 +83,13 @@ const (
 
 // Sizes.
 const (
-	CodeLen   = 6
+	CodeLen   = 8
 	CookieLen = 16
 	TokenLen  = 16
 	GameIDLen = 6
 	PeerLen   = 14
 	MaxPeers  = 7
-	// CodeAlphabet has no 0, 1, I or O; 32 symbols, so 6 give 30 bits.
+	// CodeAlphabet has no 0, 1, I or O; 32 symbols, so 8 give 40 bits.
 	CodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 )
 
@@ -235,6 +235,33 @@ func NormalizeCode(c Code) (Code, bool) {
 		}
 	}
 	return c, ValidCode(c)
+}
+
+// FormatCode shows a code the way a player reads it: two groups of four,
+// KART-42QX. The dash is display only and is never sent.
+func FormatCode(c Code) string { return string(c[:4]) + "-" + string(c[4:]) }
+
+// ParseCode reads what a player typed: with or without the dash (or
+// spaces), in either case. It reports whether exactly CodeLen valid
+// symbols remain.
+func ParseCode(s string) (Code, bool) {
+	var c Code
+	n := 0
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == '-' || b == ' ' {
+			continue
+		}
+		if n == CodeLen {
+			return Code{}, false
+		}
+		c[n] = b
+		n++
+	}
+	if n != CodeLen {
+		return Code{}, false
+	}
+	return NormalizeCode(c)
 }
 
 // ValidGameID: six ASCII letters or digits.

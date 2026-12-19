@@ -30,6 +30,8 @@ func newEnv(t *testing.T, cfg Config) *env {
 
 func ap(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
 
+var zzCode = proto.Code{'Z', 'Z', 'Z', 'Z', 'Z', 'Z', 'Z', 'Z'}
+
 var game = proto.GameID{'G', 'M', '4', 'E', '0', '1'}
 
 func (e *env) send(from string, m proto.Message) []Out {
@@ -37,8 +39,12 @@ func (e *env) send(from string, m proto.Message) []Out {
 }
 
 // cookieFor runs the challenge round trip.
-func (e *env) cookieFor(from string) proto.Cookie {
-	outs := e.send(from, &proto.Join{Code: proto.Code{'A', 'A', 'A', 'A', 'A', 'A'}, Mode: 1, Game: game})
+func (e *env) cookieFor(from string, kind byte) proto.Cookie {
+	var req proto.Message = &proto.Join{Code: zzCode, Mode: 1, Game: game}
+	if kind == proto.KindCreate {
+		req = &proto.Create{Mode: 1, Game: game, MaxPlayers: 2}
+	}
+	outs := e.send(from, req)
 	if len(outs) != 1 {
 		e.t.Fatalf("want a challenge, got %d outs", len(outs))
 	}
@@ -70,13 +76,13 @@ func (e *env) create(from string, mode uint8, hash uint32, max uint8) proto.Mess
 }
 
 func (e *env) createL(from string, mode uint8, hash uint32, max uint8, l proto.Local) proto.Message {
-	ck := e.cookieFor(from)
+	ck := e.cookieFor(from, proto.KindCreate)
 	return e.only(e.send(from, &proto.Create{Cookie: ck, Mode: mode, Game: game, DiscRev: 0, MaxPlayers: max,
 		PackHash: hash, Local: l}), from)
 }
 
 func (e *env) joinMsg(from string, j proto.Join) ([]Out, proto.Message) {
-	j.Cookie = e.cookieFor(from)
+	j.Cookie = e.cookieFor(from, proto.KindJoin)
 	outs := e.send(from, &j)
 	return outs, e.only(outs, from)
 }
@@ -159,7 +165,7 @@ func TestMismatches(t *testing.T) {
 		_, m := e.joinMsg(from, j)
 		return m
 	}
-	wantErr(t, try("2.2.2.2:1", func(j *proto.Join) { j.Code = proto.Code{'Z', 'Z', 'Z', 'Z', 'Z', 'Z'} }), proto.ErrNoSuchRoom)
+	wantErr(t, try("2.2.2.2:1", func(j *proto.Join) { j.Code = zzCode }), proto.ErrNoSuchRoom)
 	wantErr(t, try("2.2.2.2:1", func(j *proto.Join) { j.Mode = proto.ModeLAN }), proto.ErrModeMismatch)
 	wantErr(t, try("2.2.2.2:1", func(j *proto.Join) { j.Game = other }), proto.ErrGameMismatch)
 	wantErr(t, try("2.2.2.2:1", func(j *proto.Join) { j.DiscRev = 1 }), proto.ErrRevisionMismatch)
@@ -172,7 +178,7 @@ func TestMismatches(t *testing.T) {
 	// Private local hints only.
 	wantErr(t, try("4.4.4.4:1", func(j *proto.Join) { j.Local = proto.Local{IP: [4]byte{8, 8, 8, 8}, Port: 1} }), proto.ErrBadRequest)
 	// A pack hash on a LAN room is a bad request.
-	ck := e.cookieFor("5.5.5.5:5")
+	ck := e.cookieFor("5.5.5.5:5", proto.KindCreate)
 	wantErr(t, e.only(e.send("5.5.5.5:5", &proto.Create{Cookie: ck, Mode: proto.ModeLAN, Game: game, MaxPlayers: 4, PackHash: 7}), "5.5.5.5:5"), proto.ErrBadRequest)
 }
 
@@ -190,20 +196,20 @@ func TestCreateValidation(t *testing.T) {
 func TestCreateRateLimit(t *testing.T) {
 	e := newEnv(t, Config{MaxRoomsPerIP: 100})
 	for i := 0; i < 3; i++ {
-		mustCreated(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 4))
+		mustCreated(t, e.create("1.1.1.1:"+string(rune('1'+i))+"000", proto.ModeLAN, 0, 4))
 	}
-	wantErr(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 4), proto.ErrRateLimited)
+	wantErr(t, e.create("1.1.1.1:4000", proto.ModeLAN, 0, 4), proto.ErrRateLimited)
 	// Another port on the same address shares the limit; another address does not.
-	wantErr(t, e.create("1.1.1.1:2000", proto.ModeLAN, 0, 4), proto.ErrRateLimited)
+	wantErr(t, e.create("1.1.1.1:6000", proto.ModeLAN, 0, 4), proto.ErrRateLimited)
 	mustCreated(t, e.create("9.9.9.9:1000", proto.ModeLAN, 0, 4))
 	e.clk.advance(31 * time.Second)
-	mustCreated(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 4))
+	mustCreated(t, e.create("1.1.1.1:5000", proto.ModeLAN, 0, 4))
 }
 
 func TestJoinRateLimitAndGuessing(t *testing.T) {
 	e := newEnv(t, Config{})
 	c := mustCreated(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 4))
-	bad := proto.Code{'Z', 'Z', 'Z', 'Z', 'Z', 'Z'}
+	bad := zzCode
 	refused, limited := 0, 0
 	for i := 0; i < 20; i++ {
 		_, m := e.joinMsg("6.6.6.6:600", proto.Join{Code: bad, Mode: 1, Game: game})
@@ -250,7 +256,7 @@ func TestCaps(t *testing.T) {
 }
 
 func TestSeatsPerAddress(t *testing.T) {
-	e := newEnv(t, Config{JoinBurst: 100})
+	e := newEnv(t, Config{JoinBurst: 100, MaxPerIPPerRoom: 2})
 	c := mustCreated(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 8))
 	j := proto.Join{Code: c.Code, Mode: 1, Game: game}
 	// The host holds one seat from 1.1.1.1; one more is allowed, the third refused.
@@ -339,7 +345,7 @@ func TestTokensAndPrivacy(t *testing.T) {
 
 func TestCookieBoundToAddress(t *testing.T) {
 	e := newEnv(t, Config{})
-	ck := e.cookieFor("1.1.1.1:1000")
+	ck := e.cookieFor("1.1.1.1:1000", proto.KindCreate)
 	mk := func(from string, ck proto.Cookie) []Out {
 		return e.send(from, &proto.Create{Cookie: ck, Mode: 1, Game: game, MaxPlayers: 4})
 	}
@@ -462,7 +468,7 @@ func TestLogsHoldNoAddress(t *testing.T) {
 	e := newEnv(t, Config{Logger: newTestLogger(&buf, false)})
 	c := mustCreated(t, e.create("203.0.113.77:1000", proto.ModeLAN, 0, 4))
 	e.joinMsg("198.51.100.9:2000", proto.Join{Code: c.Code, Mode: 1, Game: game})
-	e.joinMsg("198.51.100.9:2000", proto.Join{Code: proto.Code{'Z', 'Z', 'Z', 'Z', 'Z', 'Z'}, Mode: 1, Game: game})
+	e.joinMsg("198.51.100.9:2000", proto.Join{Code: zzCode, Mode: 1, Game: game})
 	s := buf.String()
 	if s == "" {
 		t.Fatal("nothing logged")

@@ -3,6 +3,7 @@
 package meet
 
 import (
+	"log/slog"
 	"net/netip"
 	"time"
 )
@@ -14,6 +15,8 @@ type limiter struct {
 	every time.Duration // time to earn one token
 	max   int
 	m     map[netip.Addr]*bucket
+
+	refused int // new addresses turned away since the last sweep
 }
 
 type bucket struct {
@@ -39,10 +42,8 @@ func (l *limiter) get(ip netip.Addr, now time.Time) *bucket {
 	b := l.m[ip]
 	if b == nil {
 		if len(l.m) >= l.max {
-			l.sweep(now)
-			if len(l.m) >= l.max {
-				return nil
-			}
+			l.refused++ // full: fail closed for new addresses, no scan here
+			return nil
 		}
 		b = &bucket{tokens: l.burst, last: now}
 		l.m[ip] = b
@@ -72,8 +73,13 @@ func (l *limiter) penalize(ip netip.Addr, now time.Time, cost float64) {
 	}
 }
 
-// sweep drops entries that have refilled completely.
-func (l *limiter) sweep(now time.Time) {
+// sweep drops entries that have refilled completely, and says once if the
+// table was full. Call it from the periodic tick only.
+func (l *limiter) sweep(now time.Time, log *slog.Logger, name string) {
+	if l.refused > 0 {
+		log.Warn("limiter table full, refusing new addresses", "limiter", name, "refused", l.refused)
+		l.refused = 0
+	}
 	for ip, b := range l.m {
 		l.refill(b, now)
 		if b.tokens >= l.burst {

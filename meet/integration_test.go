@@ -44,8 +44,12 @@ func (u *udpClient) recv() proto.Message {
 }
 
 // cookie sends a throwaway first request and returns the challenge cookie.
-func (u *udpClient) cookie() proto.Cookie {
-	u.send(&proto.Create{Mode: 1, Game: game, MaxPlayers: 2})
+func (u *udpClient) cookie(kind byte) proto.Cookie {
+	if kind == proto.KindJoin {
+		u.send(&proto.Join{Code: zzCode, Mode: 1, Game: game})
+	} else {
+		u.send(&proto.Create{Mode: 1, Game: game, MaxPlayers: 2})
+	}
 	return u.recv().(*proto.Challenge).Cookie
 }
 
@@ -63,7 +67,7 @@ func TestTwoClientsOverLoopback(t *testing.T) {
 	host, guest := newClient(t, srv), newClient(t, srv)
 	hl := proto.Local{IP: [4]byte{192, 168, 1, 2}, Port: 53780}
 
-	host.send(&proto.Create{Cookie: host.cookie(), Mode: proto.ModeNetplay, Game: game, MaxPlayers: 4, PackHash: 42, Local: hl})
+	host.send(&proto.Create{Cookie: host.cookie(proto.KindCreate), Mode: proto.ModeNetplay, Game: game, MaxPlayers: 4, PackHash: 42, Local: hl})
 	created := host.recv().(*proto.Created)
 	hostAddr := host.c.LocalAddr().(*net.UDPAddr)
 	if created.PubPort != uint16(hostAddr.Port) || created.PubIP != [4]byte{127, 0, 0, 1} {
@@ -71,11 +75,11 @@ func TestTwoClientsOverLoopback(t *testing.T) {
 	}
 
 	// A wrong pack is refused, the right one joins.
-	guest.send(&proto.Join{Cookie: guest.cookie(), Code: created.Code, Mode: proto.ModeNetplay, Game: game, PackHash: 41})
+	guest.send(&proto.Join{Cookie: guest.cookie(proto.KindJoin), Code: created.Code, Mode: proto.ModeNetplay, Game: game, PackHash: 41})
 	if e := guest.recv().(*proto.Error); e.Code != proto.ErrPackMismatch {
 		t.Fatalf("%+v", e)
 	}
-	guest.send(&proto.Join{Cookie: guest.cookie(), Code: created.Code, Mode: proto.ModeNetplay, Game: game, PackHash: 42})
+	guest.send(&proto.Join{Cookie: guest.cookie(proto.KindJoin), Code: created.Code, Mode: proto.ModeNetplay, Game: game, PackHash: 42})
 	joined := guest.recv().(*proto.Joined)
 	guestAddr := guest.c.LocalAddr().(*net.UDPAddr)
 	if len(joined.Peers) != 1 || joined.Peers[0].PubPort != uint16(hostAddr.Port) || joined.Peers[0].Local != hl {
@@ -104,7 +108,7 @@ func TestTwoClientsOverLoopback(t *testing.T) {
 	}
 
 	// Shutdown tells remaining hosts.
-	host.send(&proto.Create{Cookie: host.cookie(), Mode: proto.ModeLAN, Game: game, MaxPlayers: 2})
+	host.send(&proto.Create{Cookie: host.cookie(proto.KindCreate), Mode: proto.ModeLAN, Game: game, MaxPlayers: 2})
 	c2 := host.recv().(*proto.Created)
 	cancel()
 	if cl := host.recv().(*proto.Closed); cl.Code != c2.Code || cl.Reason != proto.ClosedShutdown {

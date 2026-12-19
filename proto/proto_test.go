@@ -16,18 +16,18 @@ func samples() []Message {
 		&Challenge{Cookie: Cookie{1, 2, 3}},
 		&Create{Cookie: Cookie{9}, Mode: ModeNetplay, Game: GameID{'G', 'M', '4', 'E', '0', '1'}, DiscRev: 1,
 			MaxPlayers: 4, PackHash: 0xdeadbeef, Local: Local{[4]byte{10, 0, 0, 2}, 1234}},
-		&Created{Code: code("ABCD23"), Token: Token{7}, MaxPlayers: 4, TimeoutS: 30, KeepaliveS: 10,
+		&Created{Code: code("ABCD2345"), Token: Token{7}, MaxPlayers: 4, TimeoutS: 30, KeepaliveS: 10,
 			PubIP: [4]byte{8, 8, 8, 8}, PubPort: 40000},
-		&Join{Code: code("ABCD23"), Mode: ModeLAN, Game: GameID{'G', 'M', '4', 'E', '0', '1'}},
-		&Joined{Code: code("ABCD23"), MemberID: 2, TimeoutS: 30, KeepaliveS: 10, Peers: []PeerEntry{peer, peer}},
-		&Joined{Code: code("ABCD23")},
+		&Join{Code: code("ABCD2345"), Mode: ModeLAN, Game: GameID{'G', 'M', '4', 'E', '0', '1'}},
+		&Joined{Code: code("ABCD2345"), MemberID: 2, TimeoutS: 30, KeepaliveS: 10, Peers: []PeerEntry{peer, peer}},
+		&Joined{Code: code("ABCD2345")},
 		&Error{ForKind: KindJoin, Code: ErrRoomFull},
-		&Peer{Code: code("ABCD23"), Entry: peer},
-		&Keepalive{Code: code("ABCD23"), MemberID: 1},
-		&Room{Code: code("ABCD23"), Peers: []PeerEntry{peer}},
-		&Leave{Code: code("ABCD23"), MemberID: 1},
-		&Closed{Code: code("ABCD23"), Reason: ClosedHostLeft},
-		&Punch{Code: code("ABCD23"), MemberID: 1, Flags: 1, Nonce: [8]byte{1}},
+		&Peer{Code: code("ABCD2345"), Entry: peer},
+		&Keepalive{Code: code("ABCD2345"), MemberID: 1},
+		&Room{Code: code("ABCD2345"), Peers: []PeerEntry{peer}},
+		&Leave{Code: code("ABCD2345"), MemberID: 1},
+		&Closed{Code: code("ABCD2345"), Reason: ClosedHostLeft},
+		&Punch{Code: code("ABCD2345"), MemberID: 1, Flags: 1, Nonce: [8]byte{1}},
 	}
 }
 
@@ -62,9 +62,9 @@ func TestSizes(t *testing.T) {
 			}
 		}
 	}
-	full := &Joined{Code: code("ABCD23"), Peers: make([]PeerEntry, MaxPeers)}
-	if n := len(Encode(full)); n != 140 {
-		t.Errorf("biggest message is %d bytes, doc says 140", n)
+	full := &Joined{Code: code("ABCD2345"), Peers: make([]PeerEntry, MaxPeers)}
+	if n := len(Encode(full)); n != 142 {
+		t.Errorf("biggest message is %d bytes, doc says 142", n)
 	}
 	if Encode(&Joined{Peers: make([]PeerEntry, MaxPeers+1)}) != nil {
 		t.Error("encoded too many peers")
@@ -95,21 +95,21 @@ func TestRejects(t *testing.T) {
 		}
 	}
 	// A Joined that claims more peers than allowed or than it carries.
-	j := Encode(&Joined{Code: code("ABCD23"), Peers: make([]PeerEntry, 2)})
-	j[HeaderLen+6+16+1+2+2+6] = 9
+	j := Encode(&Joined{Code: code("ABCD2345"), Peers: make([]PeerEntry, 2)})
+	j[HeaderLen+CodeLen+16+1+2+2+6] = 9
 	if _, err := Decode(j); err == nil {
 		t.Error("peer count 9 accepted")
 	}
-	j[HeaderLen+6+16+1+2+2+6] = 3
+	j[HeaderLen+CodeLen+16+1+2+2+6] = 3
 	if _, err := Decode(j); err == nil {
 		t.Error("peer count beyond the payload accepted")
 	}
 }
 
 func TestLowercaseCodeFolds(t *testing.T) {
-	m := &Join{Code: code("abcd23"), Mode: 1, Game: GameID{'G', 'M', '4', 'E', '0', '1'}}
+	m := &Join{Code: code("abcd2345"), Mode: 1, Game: GameID{'G', 'M', '4', 'E', '0', '1'}}
 	got, err := Decode(Encode(m))
-	if err != nil || got.(*Join).Code != code("ABCD23") {
+	if err != nil || got.(*Join).Code != code("ABCD2345") {
 		t.Fatalf("got %v %v", got, err)
 	}
 }
@@ -146,4 +146,21 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("round trip changed %+v -> %+v (%v)", m, m2, err)
 		}
 	})
+}
+
+func TestParseCode(t *testing.T) {
+	want := code("KART42QX")
+	for _, in := range []string{"KART-42QX", "kart-42qx", "KART42QX", "kart 42qx", "K-A-R-T-4-2-Q-X"} {
+		if got, ok := ParseCode(in); !ok || got != want {
+			t.Errorf("%q: %q %v", in, got[:], ok)
+		}
+	}
+	for _, in := range []string{"", "KART-42Q", "KART-42QXX", "KART-42Q0", "KART-42QI", "KART-42Q!"} {
+		if _, ok := ParseCode(in); ok {
+			t.Errorf("%q accepted", in)
+		}
+	}
+	if FormatCode(want) != "KART-42QX" {
+		t.Error(FormatCode(want))
+	}
 }

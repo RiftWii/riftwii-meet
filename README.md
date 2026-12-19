@@ -30,8 +30,11 @@ make build            # static binary: ./riftwii-meet
 
 Common flags (`./riftwii-meet -h` lists all): `-listen`, `-log-level`
 (`debug` also logs full addresses), `-max-rooms`, `-max-rooms-per-ip`,
-`-max-members`, `-member-timeout`, `-room-max-age`, `-create-burst`,
-`-create-interval`, `-join-burst`, `-join-interval`.
+`-max-members`, `-max-per-ip-per-room` (seats one public address may hold in
+a room; 0, the default, means as many as the room has, so consoles behind
+one router can all join), `-member-timeout`, `-room-max-age`,
+`-create-burst`, `-create-interval`, `-join-burst`, `-join-interval`,
+`-fail-budget` and `-fail-interval` (global limit on wrong room codes).
 
 Default UDP port is 53781 (the Wii's LAN port is 53780). To run it on a
 server, see [deploy/DEPLOY.md](deploy/DEPLOY.md).
