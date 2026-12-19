@@ -45,6 +45,36 @@ server, see [deploy/DEPLOY.md](deploy/DEPLOY.md).
 make test             # go vet, go test -race, a short fuzz run of the decoder
 ```
 
+## Testing a deployment
+
+`cmd/meet-probe` stands in for a console, using the same `proto` package as
+the server. It talks only to the server you name and to the peer addresses
+that server reports.
+
+```sh
+go build -o meet-probe ./cmd/meet-probe
+
+# on one machine: create a room, print the code (KART-42QX style), keep it alive
+./meet-probe host -server meet.example.org:53781 -game GM4E01
+
+# on another (or another terminal): join it
+./meet-probe join -server meet.example.org:53781 -game GM4E01 -code KART-42QX
+```
+
+Each prints its steps with timings and `DIRECT OK <peer>` when a Punch comes
+back. Ctrl-C sends Leave. Netplay rooms: add `-mode netplay -pack HEX`.
+
+`meet-probe selftest -server ADDR` runs a scripted check (rooms, peer lists,
+Punch between three local sockets, refusals, retried Join, leave and close,
+the amplification rule, the rate limit) and exits nonzero on any FAIL. Its
+consoles share one address, so run the server it tests with roomy limits:
+
+```sh
+./riftwii-meet -listen 127.0.0.1:53781 -create-burst 20 -join-burst 100 \
+    -join-interval 100ms -fail-budget 1000
+./meet-probe selftest -server 127.0.0.1:53781
+```
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
