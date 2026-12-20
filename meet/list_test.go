@@ -39,7 +39,7 @@ func TestPublicListShowsOnlyPublicRoomsAndNoAddresses(t *testing.T) {
 	e.joinMsg("198.51.100.9:5000", proto.Join{Code: pub.Code, Mode: 1, Game: game,
 		Local: proto.Local{IP: [4]byte{192, 168, 7, 7}, Port: 53780}})
 	e.clk.advance(10 * time.Second)
-	h := NewHTTPHandler(e.c, "https://riftwii.github.io")
+	h := NewHTTPHandler(e.c, "https://riftwii.com")
 	w, body := fetch(t, h, "GET", "/v1/rooms")
 	if w.Code != 200 {
 		t.Fatal(w.Code, body)
@@ -80,7 +80,7 @@ func TestPublicListShowsOnlyPublicRoomsAndNoAddresses(t *testing.T) {
 	}
 	// Headers.
 	for k, v := range map[string]string{"Content-Type": "application/json", "Cache-Control": "public, max-age=10",
-		"Access-Control-Allow-Origin": "https://riftwii.github.io"} {
+		"Access-Control-Allow-Origin": "https://riftwii.com"} {
 		if w.Header().Get(k) != v {
 			t.Errorf("%s = %q", k, w.Header().Get(k))
 		}

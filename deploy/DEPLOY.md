@@ -56,7 +56,7 @@ plain HTTP and **listens only on localhost**; the server warns if you bind
 anything else. Publish it through the HTTPS reverse proxy already on the
 box, at a path or subdomain you choose. Add the flag to `ExecStart`, then
 `sudo systemctl daemon-reload && sudo systemctl restart riftwii-meet`.
-Allowed origins for the website: `-http-origin https://riftwii.github.io`
+Allowed origins for the website: `-http-origin https://riftwii.com`
 (the default).
 
 Caddy, at a subdomain (substitute your own host name):

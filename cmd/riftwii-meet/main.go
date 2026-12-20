@@ -30,7 +30,7 @@ func main() {
 	flag.DurationVar(&cfg.CreateEvery, "create-interval", 30*time.Second, "one room-create token per this long per address")
 	flag.DurationVar(&cfg.JoinEvery, "join-interval", 6*time.Second, "one join token per this long per address")
 	httpAddr := flag.String("http", "", "serve the public room list over plain HTTP on this address, e.g. 127.0.0.1:8781 (off by default; put a reverse proxy with HTTPS in front)")
-	httpOrigin := flag.String("http-origin", "https://riftwii.github.io", "Access-Control-Allow-Origin for the list (empty: none)")
+	httpOrigin := flag.String("http-origin", "https://riftwii.com", "Access-Control-Allow-Origin for the list (empty: none)")
 	flag.DurationVar(&cfg.SnapshotEvery, "http-refresh", 3*time.Second, "the list is rebuilt at most this often")
 	flag.IntVar(&cfg.ListMax, "http-max-rooms", 200, "entries in the list")
 	flag.IntVar(&cfg.MaxRooms, "max-rooms", 4096, "rooms open at once")

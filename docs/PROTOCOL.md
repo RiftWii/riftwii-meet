@@ -351,7 +351,7 @@ separate listener from the UDP protocol and has no other function.
   so a room can take up to that long to appear or disappear, and
   `open_seconds` can be that stale. Responses carry `Cache-Control:
   public, max-age=10` and `Access-Control-Allow-Origin` set from
-  `-http-origin` (default `https://riftwii.github.io`; empty sends none).
+  `-http-origin` (default `https://riftwii.com`; empty sends none).
 - Other paths get 404. Requests have read and write timeouts and small header limits.
 
 A code in the list is the room's secret in the sense that anyone who can
