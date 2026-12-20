@@ -69,7 +69,11 @@ back. Ctrl-C sends Leave. Netplay rooms: add `-mode netplay -pack HEX`.
 `host -public` lists the room in the public list; `./meet-probe rooms -http
 http://127.0.0.1:8781` prints that list.
 
-`meet-probe selftest -server ADDR [-http URL]` runs a scripted check (rooms, peer lists,
+`host` sends a protocol version 2 Create (with an attempt nonce) and checks
+that the Created echoes it; `host -legacy-create` sends the version 1
+Create, to check that a server still answers the first clients.
+
+`meet-probe selftest -server ADDR [-http URL]` runs a scripted check (rooms, old and new Creates, peer lists,
 Punch between three local sockets, refusals, retried Join, leave and close,
 the amplification rule, the rate limit, and with `-http` the public list:
 a public room listed with the right fields, a private one not, no address
