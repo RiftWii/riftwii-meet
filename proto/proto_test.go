@@ -262,10 +262,12 @@ func TestVersion1Golden(t *testing.T) {
 	if got := Encode(cd); !bytes.Equal(got, wantCd) {
 		t.Errorf("version 1 Created:\n got %x\nwant %x", got, wantCd)
 	}
-	cr := &Create{Cookie: Cookie{0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa},
-		Mode: ModeLAN, Game: GameID{'G', 'M', '4', 'E', '0', '1'}, DiscRev: 2, MaxPlayers: 4,
+	// Every field has its own, non-repeating value, so a swap or an
+	// endianness change shows up.
+	cr := &Create{Cookie: Cookie{0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf},
+		Mode: ModeNetplay, Game: GameID{'G', 'M', '4', 'E', '0', '1'}, DiscRev: 3, MaxPlayers: 4, PackHash: 0x11223344,
 		Local: Local{[4]byte{192, 168, 1, 20}, 53780}, Flags: CreatePublic}
-	wantCr := h("52574241 01 10 0024 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 01 474d34453031 02 04 00000000 c0a80114 d214 01")
+	wantCr := h("52574241 01 10 0024 a0a1a2a3a4a5a6a7a8a9aaabacadaeaf 02 474d34453031 03 04 11223344 c0a80114 d214 01")
 	if got, err := Decode(wantCr); err != nil || !reflect.DeepEqual(got, cr) {
 		t.Errorf("version 1 Create decodes as %+v (%v), want %+v", got, err, cr)
 	}
