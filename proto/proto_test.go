@@ -3,7 +3,10 @@
 package proto
 
 import (
+	"bytes"
+	"encoding/hex"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -238,5 +241,34 @@ func TestCreateNonceSizes(t *testing.T) {
 	bad := Encode(&Created{Code: code("ABCD2345"), HasNonce: true, Flags: 2})
 	if _, err := Decode(bad); err == nil {
 		t.Error("Created with an unknown flag bit accepted")
+	}
+}
+
+// Golden bytes for the version 1 Create and Created, as the released Wii
+// clients send and decode them (taken from the protocol before version 2).
+// A change that kept the sizes but moved fields would pass the round-trip
+// tests and still break those clients; this does not.
+func TestVersion1Golden(t *testing.T) {
+	h := func(s string) []byte {
+		b, err := hex.DecodeString(strings.ReplaceAll(s, " ", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	cd := &Created{Code: code("ABCD2345"), Token: Token{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		MaxPlayers: 4, TimeoutS: 30, KeepaliveS: 10, PubIP: [4]byte{203, 0, 113, 7}, PubPort: 50000}
+	wantCd := h("52574241 01 11 0024 4142434432333435 0102030405060708090a0b0c0d0e0f10 00 04 001e 000a cb007107 c350")
+	if got := Encode(cd); !bytes.Equal(got, wantCd) {
+		t.Errorf("version 1 Created:\n got %x\nwant %x", got, wantCd)
+	}
+	// Every field has its own, non-repeating value, so a swap or an
+	// endianness change shows up.
+	cr := &Create{Cookie: Cookie{0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf},
+		Mode: ModeNetplay, Game: GameID{'G', 'M', '4', 'E', '0', '1'}, DiscRev: 3, MaxPlayers: 4, PackHash: 0x11223344,
+		Local: Local{[4]byte{192, 168, 1, 20}, 53780}, Flags: CreatePublic}
+	wantCr := h("52574241 01 10 0024 a0a1a2a3a4a5a6a7a8a9aaabacadaeaf 02 474d34453031 03 04 11223344 c0a80114 d214 01")
+	if got, err := Decode(wantCr); err != nil || !reflect.DeepEqual(got, cr) {
+		t.Errorf("version 1 Create decodes as %+v (%v), want %+v", got, err, cr)
 	}
 }

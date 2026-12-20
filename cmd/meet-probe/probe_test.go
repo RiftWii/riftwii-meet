@@ -306,8 +306,8 @@ func TestPunchNeedsThePairSecret(t *testing.T) {
 	}
 }
 
-// A Created for an earlier attempt (another nonce) that arrives while a
-// Create waits is dropped, and the Created for this attempt is still taken.
+// A Created for an earlier attempt (another nonce), or with the wrong
+// public flag, that arrives while a Create waits is dropped, and the Created for this attempt is still taken.
 func TestStaleCreatedIsDropped(t *testing.T) {
 	srv, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -325,17 +325,18 @@ func TestStaleCreatedIsDropped(t *testing.T) {
 		if err != nil || !ok || !cr.HasNonce {
 			return
 		}
-		reply := func(code string, nonce [proto.NonceLen]byte) {
+		reply := func(code string, nonce [proto.NonceLen]byte, flags uint8) {
 			c := &proto.Created{Token: proto.Token{1}, MaxPlayers: 4, TimeoutS: 30, KeepaliveS: 10,
-				HasNonce: true, Nonce: nonce, Flags: cr.Flags}
+				HasNonce: true, Nonce: nonce, Flags: flags}
 			copy(c.Code[:], code)
 			srv.WriteToUDPAddrPort(proto.Encode(c), from)
 		}
 		stale := cr.Nonce
 		stale[0] ^= 0xff
-		reply("STALE222", stale)
+		reply("STALE222", stale, cr.Flags)
+		reply("FLAG4444", cr.Nonce, cr.Flags^proto.CreatePublic) // right nonce, wrong public flag
 		time.Sleep(50 * time.Millisecond)
-		reply("FRESH333", cr.Nonce)
+		reply("FRESH333", cr.Nonce, cr.Flags)
 	}()
 	c, err := newConsole("host", srv.LocalAddr().String(), func(string, ...any) {})
 	if err != nil {
