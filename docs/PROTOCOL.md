@@ -1,4 +1,16 @@
-# RiftWii meeting protocol, version 1
+# RiftWii meeting protocol, version 2
+
+Version 2 adds an attempt nonce to Create, echoed with the room's public
+flag in Created, so a console can tell the answer to the request it has in
+flight from a late answer to an earlier one (see Create). It is
+compatible both ways: the envelope's version byte stays 1, a version 1
+Create (no nonce) is answered exactly as before, and only a Create that
+carries a nonce gets the longer Created. **Never send a version byte of
+2**: every server refuses it.
+
+A console that sends a nonce needs a server of version 2: a version 1
+server drops the 52-byte Create as a bad length, so it never answers with
+the short Created. The server is updated before any console sends nonces.
 
 The meeting server hands out short room codes and tells the consoles in a
 room each other's public address, so they can open a direct UDP path
@@ -18,7 +30,7 @@ RiftWii), so one parser reads both.
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | `RWBA` |
-| 4 | 1 | version, **1** |
+| 4 | 1 | version, **1** (protocol version 2 keeps it at 1: its new fields are told apart by size) |
 | 5 | 1 | kind |
 | 6 | 2 | payload length, exactly the bytes after the header |
 
@@ -100,7 +112,7 @@ well as by how each handler is written.
 
 ## Messages
 
-### Create (0x10), console to server, 44 bytes
+### Create (0x10), console to server, 52 bytes (44 in version 1)
 
 | Size | Field |
 |---|---|
@@ -112,6 +124,29 @@ well as by how each handler is written.
 | 4 | pack/settings hash. Netplay: its list fingerprint (any value). LAN play: must be 0 |
 | 6 | local |
 | 1 | flags: bit 0 = public (list the room in the Room list); all other bits must be 0. 0 is a private room, the default |
+| 8 | attempt nonce (version 2): any value the console picks, new for each room request it starts, and the same in that request's retransmits and its resend after a Challenge. Absent in version 1 |
+
+The server tells the two forms apart by the payload length (36 or 44
+bytes); any other length is dropped. A Create with a nonce gets the
+53-byte Created below, which echoes it; a Create without one gets the
+44-byte Created of version 1, so the first clients keep working.
+
+**Why the nonce.** A console's requests all go out from one UDP socket.
+If it gives up on a Create (no reply in time) and sends another, say
+Unlisted after Public, a late Created for the first could otherwise be
+taken as the answer to the second, and show the wrong room. A console
+accepts a Created only if its nonce is the one in flight and its public
+flag is the one it asked for, and drops any other without a reply. (The
+server only ever answers with the flag that was asked for; checking it too
+is defence in depth.)
+
+What the nonce does not cover: a late *request*. If Create A is delayed
+in the network and Create B, sent after it, is answered first, A can still
+arrive with a cookie that is good and replace B's room (a host alone in
+its room is moved, see above). The console drops A's Created, since its
+nonce is old, and finds out at its next Keepalive for B, which gets
+Closed (reason 5). It then asks for a room again. A host with guests is
+never moved this way (error 12).
 
 Reply **Created**, or Error. A console that is already in a room is
 taken out of it first, except that a Create repeated by the host of an
@@ -125,7 +160,7 @@ a cookie that is still good, must not be able to replace a newer room and
 drop its guests. To start another room, send Leave first (which closes the
 old one). A host alone in its room, or a guest, is moved as before.
 
-### Created (0x11), 44 bytes
+### Created (0x11), 53 bytes (44 to a version 1 Create)
 
 | Size | Field |
 |---|---|
@@ -137,6 +172,18 @@ old one). A host alone in its room, or a guest, is moved as before.
 | 2 | keepalive interval in seconds to use (a third of the timeout, default 10) |
 | 4 | the console's public IPv4 as the server saw it |
 | 2 | the console's public UDP port |
+| 8 | the attempt nonce of the Create this answers (only in the 53-byte form) |
+| 1 | the room's flags: bit 0 = public; other bits 0 (only in the 53-byte form) |
+
+The nonce is the one in the Create being answered, also when that Create
+is a repeat of an open room's (same settings): the room, code and token
+are the same, and the new attempt is named.
+
+Error replies carry no nonce. An Error to Create that arrives while a
+newer attempt is in flight can be a late answer to an earlier one; the
+worst it does is end the newer attempt early, and the player asks again.
+A console that wants to avoid even that can wait for the Create timeout
+of the earlier attempt to pass before starting a new one.
 
 ### Join (0x12), console to server, 50 bytes
 

@@ -305,3 +305,45 @@ func TestPunchNeedsThePairSecret(t *testing.T) {
 		t.Fatal("a Punch with the pair secret was refused")
 	}
 }
+
+// A Created for an earlier attempt (another nonce) that arrives while a
+// Create waits is dropped, and the Created for this attempt is still taken.
+func TestStaleCreatedIsDropped(t *testing.T) {
+	srv, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Skip("no loopback UDP:", err)
+	}
+	defer srv.Close()
+	go func() {
+		buf := make([]byte, 512)
+		n, from, err := srv.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			return
+		}
+		m, err := proto.Decode(buf[:n])
+		cr, ok := m.(*proto.Create)
+		if err != nil || !ok || !cr.HasNonce {
+			return
+		}
+		reply := func(code string, nonce [proto.NonceLen]byte) {
+			c := &proto.Created{Token: proto.Token{1}, MaxPlayers: 4, TimeoutS: 30, KeepaliveS: 10,
+				HasNonce: true, Nonce: nonce, Flags: cr.Flags}
+			copy(c.Code[:], code)
+			srv.WriteToUDPAddrPort(proto.Encode(c), from)
+		}
+		stale := cr.Nonce
+		stale[0] ^= 0xff
+		reply("STALE222", stale)
+		time.Sleep(50 * time.Millisecond)
+		reply("FRESH333", cr.Nonce)
+	}()
+	c, err := newConsole("host", srv.LocalAddr().String(), func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	cr, ec, err := c.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, false)
+	if err != nil || ec != 0 || cr == nil || string(cr.Code[:]) != "FRESH333" {
+		t.Fatalf("got %+v %d %v, want the FRESH333 room", cr, ec, err)
+	}
+}

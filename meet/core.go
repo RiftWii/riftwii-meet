@@ -435,7 +435,7 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 		old.hash == m.PackHash && old.max == int(m.MaxPlayers) && old.members[0].local == m.Local &&
 		old.public == (m.Flags&proto.CreatePublic != 0) {
 		old.members[0].lastSeen = now
-		return []Out{{src, c.created(old)}}
+		return []Out{{src, c.created(old, m)}}
 	}
 	// A host with guests keeps its room: a Create (or Join) delayed on the
 	// network, still carrying a valid cookie, must not be able to replace a
@@ -475,15 +475,27 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 	c.stats.Created++
 	c.cfg.Logger.Info("room created", "room", r.serial, "mode", m.Mode, "game", string(m.Game[:]),
 		"max", r.max, "public", r.public, "host", c.tag(src))
-	return append(outs, Out{src, c.created(r)})
+	return append(outs, Out{src, c.created(r, m)})
 }
 
-func (c *Core) created(r *room) []byte {
+// created answers the Create req for room r. A Create that carried an
+// attempt nonce gets the long Created, echoing that request's nonce (not
+// one stored with the room: a retry under a new attempt names the new one)
+// and the room's public flag. A Create without one gets the short reply
+// the first clients decode.
+func (c *Core) created(r *room, req *proto.Create) []byte {
 	h := r.members[0]
-	return proto.Encode(&proto.Created{
+	out := &proto.Created{
 		Code: r.code, Token: h.token, MemberID: 0, MaxPlayers: uint8(r.max),
 		TimeoutS: c.timeoutS(), KeepaliveS: c.keepaliveS(),
-		PubIP: h.addr.Addr().As4(), PubPort: h.addr.Port()})
+		PubIP: h.addr.Addr().As4(), PubPort: h.addr.Port()}
+	if req.HasNonce {
+		out.HasNonce, out.Nonce = true, req.Nonce
+		if r.public {
+			out.Flags = proto.CreatePublic
+		}
+	}
+	return proto.Encode(out)
 }
 
 func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {

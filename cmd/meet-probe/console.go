@@ -50,6 +50,9 @@ type console struct {
 	peers      map[uint8]*peer
 	gone       map[uint8]bool
 	closed     *proto.Closed
+	// legacyCreate sends the first clients' Create, with no attempt nonce,
+	// to check that the server still answers it with the short Created.
+	legacyCreate bool
 
 	// Roster order: snapGen is the generation of the last full list applied
 	// (Joined or Room), maxGen the highest generation seen in anything.
@@ -268,8 +271,9 @@ func (c *console) onPunch(from netip.AddrPort, p *proto.Punch) {
 var errNoReply = errors.New("no reply from the server")
 
 // request sends build(cookie) and waits for the answer, doing the cookie
-// round trip and retransmitting like a console would.
-func (c *console) request(kind byte, build func(proto.Cookie) proto.Message) (proto.Message, error) {
+// round trip and retransmitting like a console would. A reply for which
+// stale (if given) is true belongs to an earlier attempt and is dropped.
+func (c *console) request(kind byte, build func(proto.Cookie) proto.Message, stale func(proto.Message) bool) (proto.Message, error) {
 	for len(c.replies) > 0 {
 		<-c.replies
 	}
@@ -278,16 +282,25 @@ func (c *console) request(kind byte, build func(proto.Cookie) proto.Message) (pr
 		ck := c.cookies[kind]
 		c.mu.Unlock()
 		c.send(build(ck))
-		select {
-		case m := <-c.replies:
-			if ch, ok := m.(*proto.Challenge); ok {
-				c.mu.Lock()
-				c.cookies[kind] = ch.Cookie
-				c.mu.Unlock()
-				continue
+		deadline := time.After(700 * time.Millisecond)
+	wait:
+		for {
+			select {
+			case m := <-c.replies:
+				if ch, ok := m.(*proto.Challenge); ok {
+					c.mu.Lock()
+					c.cookies[kind] = ch.Cookie
+					c.mu.Unlock()
+					break wait
+				}
+				if stale != nil && stale(m) {
+					c.logf("%s: dropped a %T for an earlier attempt", c.name, m)
+					continue
+				}
+				return m, nil
+			case <-deadline:
+				break wait
 			}
-			return m, nil
-		case <-time.After(700 * time.Millisecond):
 		}
 	}
 	return nil, errNoReply
@@ -299,14 +312,35 @@ func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32,
 	if public {
 		flags = proto.CreatePublic
 	}
+	// One nonce per attempt: retransmits of this Create carry the same one,
+	// and only a Created that echoes it (and the public flag asked for) is
+	// the answer to this attempt, as a console checks it.
+	var nonce [proto.NonceLen]byte
+	if _, err := rand.Read(nonce[:]); err != nil { // crypto/rand
+		return nil, 0, err
+	}
 	m, err := c.request(proto.KindCreate, func(ck proto.Cookie) proto.Message {
-		return &proto.Create{Cookie: ck, Mode: mode, Game: game, DiscRev: rev, MaxPlayers: max, PackHash: hash, Local: local, Flags: flags}
+		return &proto.Create{Cookie: ck, Mode: mode, Game: game, DiscRev: rev, MaxPlayers: max, PackHash: hash, Local: local, Flags: flags,
+			HasNonce: !c.legacyCreate, Nonce: nonce}
+	}, func(m proto.Message) bool {
+		cd, ok := m.(*proto.Created)
+		// A version 1 console cannot tell attempts apart; a long Created can
+		// only answer some other (version 2) request, so it is dropped too.
+		return ok && cd.HasNonce && (c.legacyCreate || cd.Nonce != nonce)
 	})
 	if err != nil {
 		return nil, 0, err
 	}
 	switch m := m.(type) {
 	case *proto.Created:
+		switch {
+		case c.legacyCreate && m.HasNonce:
+			return nil, 0, errors.New("a Create without a nonce got the long Created, which the first Wii clients refuse")
+		case !c.legacyCreate && !m.HasNonce:
+			return nil, 0, errors.New("the Created does not echo the attempt nonce (a server older than protocol version 2?)")
+		case !c.legacyCreate && (m.Nonce != nonce || m.Flags != flags):
+			return nil, 0, fmt.Errorf("the Created is for another attempt (nonce %x, flags %d; sent %x, %d)", m.Nonce, m.Flags, nonce, flags)
+		}
 		c.mu.Lock()
 		c.code, c.id, c.token, c.keepaliveS, c.inRoom = m.Code, m.MemberID, m.Token, m.KeepaliveS, true
 		c.peers, c.gone, c.closed = map[uint8]*peer{}, map[uint8]bool{}, nil
@@ -325,7 +359,7 @@ func (c *console) doJoin(code proto.Code, mode, rev uint8, game proto.GameID, ha
 	t0 := time.Now()
 	m, err := c.request(proto.KindJoin, func(ck proto.Cookie) proto.Message {
 		return &proto.Join{Cookie: ck, Code: code, Mode: mode, Game: game, DiscRev: rev, PackHash: hash, Local: local}
-	})
+	}, nil)
 	if err != nil {
 		return nil, 0, err
 	}

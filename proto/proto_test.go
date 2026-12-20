@@ -18,6 +18,10 @@ func samples() []Message {
 			MaxPlayers: 4, PackHash: 0xdeadbeef, Local: Local{[4]byte{10, 0, 0, 2}, 1234}, Flags: CreatePublic},
 		&Created{Code: code("ABCD2345"), Token: Token{7}, MaxPlayers: 4, TimeoutS: 30, KeepaliveS: 10,
 			PubIP: [4]byte{8, 8, 8, 8}, PubPort: 40000},
+		&Create{Cookie: Cookie{9}, Mode: ModeLAN, Game: GameID{'G', 'M', '4', 'E', '0', '1'}, MaxPlayers: 4,
+			HasNonce: true, Nonce: [NonceLen]byte{1, 2, 3, 4, 5, 6, 7, 8}},
+		&Created{Code: code("ABCD2345"), Token: Token{7}, MaxPlayers: 4, TimeoutS: 30, KeepaliveS: 10,
+			PubIP: [4]byte{8, 8, 8, 8}, PubPort: 40000, HasNonce: true, Nonce: [NonceLen]byte{8, 7}, Flags: CreatePublic},
 		&Join{Code: code("ABCD2345"), Mode: ModeLAN, Game: GameID{'G', 'M', '4', 'E', '0', '1'}},
 		&Joined{Code: code("ABCD2345"), MemberID: 2, TimeoutS: 30, KeepaliveS: 10, Peers: []PeerEntry{peer, peer}},
 		&Joined{Code: code("ABCD2345")},
@@ -72,7 +76,7 @@ func TestSizes(t *testing.T) {
 }
 
 func TestRejects(t *testing.T) {
-	good := Encode(samples()[3]) // Join
+	good := Encode(&Join{Code: code("ABCD2345"), Mode: ModeLAN, Game: GameID{'G', 'M', '4', 'E', '0', '1'}})
 	mut := func(f func([]byte) []byte) []byte { return f(append([]byte(nil), good...)) }
 	cases := map[string][]byte{
 		"empty":       nil,
@@ -176,5 +180,63 @@ func TestParseCode(t *testing.T) {
 	}
 	if FormatCode(want) != "KART-42QX" {
 		t.Error(FormatCode(want))
+	}
+}
+
+// Protocol version 2 (the envelope's version byte stays 1): Create may end in an 8-byte attempt nonce and the
+// Created that answers it echoes the nonce and the room's flags. Both
+// sizes of each decode, and nothing in between.
+func TestCreateNonceSizes(t *testing.T) {
+	g := GameID{'G', 'M', '4', 'E', '0', '1'}
+	if n := len(Encode(&Create{Game: g, HasNonce: true})); n != 52 {
+		t.Errorf("Create with a nonce is %d bytes, want 52", n)
+	}
+	if n := len(Encode(&Created{Code: code("ABCD2345")})); n != 44 {
+		t.Errorf("short Created is %d bytes, want 44", n)
+	}
+	if n := len(Encode(&Created{Code: code("ABCD2345"), HasNonce: true})); n != 53 {
+		t.Errorf("long Created is %d bytes, want 53", n)
+	}
+	// A short Create decodes with no nonce (the first clients).
+	got, err := Decode(Encode(&Create{Game: g, MaxPlayers: 4}))
+	if err != nil || got.(*Create).HasNonce {
+		t.Fatalf("short Create: %+v %v", got, err)
+	}
+	// Any other payload size is refused.
+	long := Encode(&Create{Game: g, HasNonce: true})
+	for _, n := range []int{1, 7, 9} {
+		b := append([]byte(nil), long[:44]...)
+		b = append(b, make([]byte, n)...)
+		b[6], b[7] = 0, byte(len(b)-HeaderLen)
+		if _, err := Decode(b); err == nil {
+			t.Errorf("Create with %d extra bytes accepted", n)
+		}
+	}
+	cd := Encode(&Created{Code: code("ABCD2345"), HasNonce: true})
+	for _, cut := range []int{1, 8} { // a long Created cut short to 52 or 45 bytes
+		b := append([]byte(nil), cd[:len(cd)-cut]...)
+		b[7] = byte(len(b) - HeaderLen)
+		if _, err := Decode(b); err == nil {
+			t.Errorf("Created %d bytes short accepted", cut)
+		}
+	}
+	short := Encode(&Created{Code: code("ABCD2345")})
+	for _, n := range []int{1, 7, 8, 10} { // a short Created with extra bytes that are not nonce+flags
+		b := append(append([]byte(nil), short...), make([]byte, n)...)
+		b[7] = byte(len(b) - HeaderLen)
+		if _, err := Decode(b); err == nil {
+			t.Errorf("Created with %d extra bytes accepted", n)
+		}
+	}
+	// A Create too short for its fixed fields, padded to 8 bytes past them,
+	// is still refused (the nonce is only read once the fields are whole).
+	b8 := append([]byte(nil), long[:HeaderLen+8]...)
+	b8[7] = 8
+	if _, err := Decode(b8); err == nil {
+		t.Error("8-byte Create accepted")
+	}
+	bad := Encode(&Created{Code: code("ABCD2345"), HasNonce: true, Flags: 2})
+	if _, err := Decode(bad); err == nil {
+		t.Error("Created with an unknown flag bit accepted")
 	}
 }

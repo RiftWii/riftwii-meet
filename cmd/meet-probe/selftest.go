@@ -89,6 +89,8 @@ func runSelftest(server, httpURL string, out io.Writer) bool {
 	}
 	code := cr.Code
 	fmt.Fprintf(out, "     room code %s\n", proto.FormatCode(code))
+	// doCreate already refused a Created with another nonce or flag.
+	r.check("Created echoes the attempt nonce and an unlisted room's flag", cr.HasNonce && cr.Flags == 0, "")
 
 	// 2
 	j1, ec1, err1 := G1.doJoin(code, proto.ModeLAN, 0, gGame, 0, noLoc)
@@ -151,6 +153,29 @@ func runSelftest(server, httpURL string, out io.Writer) bool {
 		nj, ec, err := N2.doJoin(n1.Code, proto.ModeNetplay, 0, gGame, 0xA1B2C3D4, noLoc)
 		r.check("netplay with the same pack hash joins", nj != nil, "%s %v", errName(ec), err)
 		N1.leave()
+	}
+
+	// 6b: protocol version 2 against version 1 Creates
+	if L, P := mk("legacy-host"), mk("public-host2"); L != nil && P != nil {
+		L.legacyCreate = true
+		lc, ec, err := L.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, false)
+		r.check("a Create with no nonce (first clients) gets the short Created", lc != nil && !lc.HasNonce && proto.ValidCode(lc.Code),
+			"%s %v", errName(ec), err)
+		lp, ec, err := L.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, true)
+		r.check("a public Create with no nonce still gets the short Created", lp != nil && !lp.HasNonce, "%s %v", errName(ec), err)
+		L.leave()
+		pc, ec, err := P.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, true)
+		r.check("a public room's Created echoes the nonce and the public flag", pc != nil && pc.Flags == proto.CreatePublic,
+			"%s %v", errName(ec), err)
+		// The same Create from a new attempt (the console gave up and asked
+		// again) gets the same room and names the new attempt: doCreate
+		// checks the echo.
+		if pc != nil {
+			re, ec, err := P.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, true)
+			r.check("a repeated Create under a new nonce gets the same room and echoes the new nonce",
+				re != nil && re.Code == pc.Code && re.Token == pc.Token, "%s %v", errName(ec), err)
+		}
+		P.leave()
 	}
 
 	// 7
@@ -217,6 +242,7 @@ func amplificationOK(server string, r *runner) bool {
 	var tok proto.Token
 	reqs := [][]byte{
 		proto.Encode(&proto.Create{Mode: 1, Game: gGame, MaxPlayers: 4}),
+		proto.Encode(&proto.Create{Mode: 1, Game: gGame, MaxPlayers: 4, HasNonce: true}),
 		proto.Encode(&proto.Join{Code: noCode, Mode: 1, Game: gGame}),
 		proto.Encode(&proto.Keepalive{Code: noCode, Token: tok}),
 		proto.Encode(&proto.Leave{Code: noCode, Token: tok}),

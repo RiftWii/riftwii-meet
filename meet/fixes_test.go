@@ -513,3 +513,80 @@ func TestRosterGenerationAdvances(t *testing.T) {
 		t.Fatalf("room gen %d", r.Gen)
 	}
 }
+
+// Protocol version 2: a Create with an attempt nonce gets a Created that
+// echoes it and the room's public flag; a Create without one (the first
+// clients) still gets the short Created, byte for byte as before.
+func TestCreateNonceEcho(t *testing.T) {
+	e := newEnv(t, Config{})
+	send := func(from string, n byte, public, hasNonce bool) *proto.Created {
+		t.Helper()
+		ck := e.cookieFor(from, proto.KindCreate)
+		m := &proto.Create{Cookie: ck, Mode: proto.ModeLAN, Game: game, MaxPlayers: 4,
+			HasNonce: hasNonce, Nonce: [proto.NonceLen]byte{n, n, n, n, n, n, n, n}}
+		if public {
+			m.Flags = proto.CreatePublic
+		}
+		outs := e.send(from, m)
+		for _, o := range outs {
+			if o.To == ap(from) && !hasNonce && len(o.Data) != 44 {
+				t.Fatalf("a Create with no nonce got a %d-byte reply, want the 44-byte Created", len(o.Data))
+			}
+		}
+		return mustCreated(t, e.only(outs, from))
+	}
+
+	old := send("1.1.1.1:1000", 0, true, false)
+	if old.HasNonce || old.Flags != 0 {
+		t.Fatalf("old client got the long Created: %+v", old)
+	}
+
+	a := send("2.2.2.2:1000", 7, false, true)
+	if !a.HasNonce || a.Nonce != [proto.NonceLen]byte{7, 7, 7, 7, 7, 7, 7, 7} || a.Flags != 0 {
+		t.Fatalf("unlisted room: %+v", a)
+	}
+	// The same Create under a new attempt: same room, the new nonce echoed.
+	b := send("2.2.2.2:1000", 8, false, true)
+	if b.Code != a.Code || b.Token != a.Token || b.Nonce != [proto.NonceLen]byte{8, 8, 8, 8, 8, 8, 8, 8} {
+		t.Fatalf("retry under a new nonce: %+v (first %+v)", b, a)
+	}
+	// Asking for a public room now is a new room, and its Created says so:
+	// a late Created for the unlisted one can be told apart by the flag and
+	// the nonce.
+	c := send("2.2.2.2:1000", 9, true, true)
+	if c.Code == a.Code || c.Flags != proto.CreatePublic || c.Nonce != [proto.NonceLen]byte{9, 9, 9, 9, 9, 9, 9, 9} {
+		t.Fatalf("public room: %+v", c)
+	}
+	// An old client's retry of the same request still gets the short form.
+	if again := send("1.1.1.1:1000", 0, true, false); again.Code != old.Code || again.HasNonce {
+		t.Fatalf("old client's retry: %+v", again)
+	}
+}
+
+// A rolling upgrade: one address sends the old and the new Create in turn
+// (same settings). Each gets the room it already has, in its own form; and
+// a nonce Create with an unknown flag bit is dropped like any bad datagram.
+func TestCreateFormsAlternate(t *testing.T) {
+	e := newEnv(t, Config{})
+	from := "1.1.1.1:1000"
+	ck := e.cookieFor(from, proto.KindCreate)
+	mk := func(has bool, n byte) *proto.Create {
+		return &proto.Create{Cookie: ck, Mode: proto.ModeLAN, Game: game, MaxPlayers: 4, HasNonce: has, Nonce: [proto.NonceLen]byte{n}}
+	}
+	first := mustCreated(t, e.only(e.send(from, mk(false, 0)), from))
+	for i := byte(1); i <= 4; i++ {
+		has := i%2 == 1
+		got := mustCreated(t, e.only(e.send(from, mk(has, i)), from))
+		if got.Code != first.Code || got.HasNonce != has || (has && got.Nonce[0] != i) {
+			t.Fatalf("round %d: %+v", i, got)
+		}
+	}
+	bad := mk(true, 9)
+	bad.Flags = 2
+	if outs := e.send(from, bad); len(outs) != 0 {
+		t.Fatalf("unknown flag bit answered: %d outs", len(outs))
+	}
+	if e.c.RoomCount() != 1 {
+		t.Fatalf("%d rooms", e.c.RoomCount())
+	}
+}
