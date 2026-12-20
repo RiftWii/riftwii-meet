@@ -326,7 +326,7 @@ func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32,
 		cd, ok := m.(*proto.Created)
 		// A version 1 console cannot tell attempts apart; a long Created can
 		// only answer some other (version 2) request, so it is dropped too.
-		return ok && cd.HasNonce && (c.legacyCreate || cd.Nonce != nonce)
+		return ok && cd.HasNonce && (c.legacyCreate || cd.Nonce != nonce || cd.Flags != flags)
 	})
 	if err != nil {
 		return nil, 0, err

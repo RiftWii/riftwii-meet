@@ -156,14 +156,17 @@ func runSelftest(server, httpURL string, out io.Writer) bool {
 	}
 
 	// 6b: protocol version 2 against version 1 Creates
-	if L, P := mk("legacy-host"), mk("public-host2"); L != nil && P != nil {
-		L.legacyCreate = true
+	// Each version 1 case has its own socket: short Created replies name no
+	// request, so two on one socket could not be told apart.
+	if L, LP, P := mk("legacy-host"), mk("legacy-public-host"), mk("public-host2"); L != nil && LP != nil && P != nil {
+		L.legacyCreate, LP.legacyCreate = true, true
 		lc, ec, err := L.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, false)
 		r.check("a Create with no nonce (first clients) gets the short Created", lc != nil && !lc.HasNonce && proto.ValidCode(lc.Code),
 			"%s %v", errName(ec), err)
-		lp, ec, err := L.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, true)
-		r.check("a public Create with no nonce still gets the short Created", lp != nil && !lp.HasNonce, "%s %v", errName(ec), err)
 		L.leave()
+		lp, ec, err := LP.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, true)
+		r.check("a public Create with no nonce still gets the short Created", lp != nil && !lp.HasNonce, "%s %v", errName(ec), err)
+		LP.leave()
 		pc, ec, err := P.doCreate(proto.ModeLAN, 0, 4, gGame, 0, noLoc, true)
 		r.check("a public room's Created echoes the nonce and the public flag", pc != nil && pc.Flags == proto.CreatePublic,
 			"%s %v", errName(ec), err)

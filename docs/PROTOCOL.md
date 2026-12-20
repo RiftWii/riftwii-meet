@@ -182,8 +182,9 @@ are the same, and the new attempt is named.
 Error replies carry no nonce. An Error to Create that arrives while a
 newer attempt is in flight can be a late answer to an earlier one; the
 worst it does is end the newer attempt early, and the player asks again.
-A console that wants to avoid even that can wait for the Create timeout
-of the earlier attempt to pass before starting a new one.
+Waiting a little before starting a new attempt makes that less likely,
+but nothing rules it out: a datagram can be delayed for any length of
+time.
 
 ### Join (0x12), console to server, 50 bytes
 
