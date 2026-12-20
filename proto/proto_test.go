@@ -183,7 +183,7 @@ func TestParseCode(t *testing.T) {
 	}
 }
 
-// Protocol version 2: Create may end in an 8-byte attempt nonce and the
+// Protocol version 2 (the envelope's version byte stays 1): Create may end in an 8-byte attempt nonce and the
 // Created that answers it echoes the nonce and the room's flags. Both
 // sizes of each decode, and nothing in between.
 func TestCreateNonceSizes(t *testing.T) {

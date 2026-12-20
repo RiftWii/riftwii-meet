@@ -271,8 +271,9 @@ func (c *console) onPunch(from netip.AddrPort, p *proto.Punch) {
 var errNoReply = errors.New("no reply from the server")
 
 // request sends build(cookie) and waits for the answer, doing the cookie
-// round trip and retransmitting like a console would.
-func (c *console) request(kind byte, build func(proto.Cookie) proto.Message) (proto.Message, error) {
+// round trip and retransmitting like a console would. A reply for which
+// stale (if given) is true belongs to an earlier attempt and is dropped.
+func (c *console) request(kind byte, build func(proto.Cookie) proto.Message, stale func(proto.Message) bool) (proto.Message, error) {
 	for len(c.replies) > 0 {
 		<-c.replies
 	}
@@ -281,16 +282,25 @@ func (c *console) request(kind byte, build func(proto.Cookie) proto.Message) (pr
 		ck := c.cookies[kind]
 		c.mu.Unlock()
 		c.send(build(ck))
-		select {
-		case m := <-c.replies:
-			if ch, ok := m.(*proto.Challenge); ok {
-				c.mu.Lock()
-				c.cookies[kind] = ch.Cookie
-				c.mu.Unlock()
-				continue
+		deadline := time.After(700 * time.Millisecond)
+	wait:
+		for {
+			select {
+			case m := <-c.replies:
+				if ch, ok := m.(*proto.Challenge); ok {
+					c.mu.Lock()
+					c.cookies[kind] = ch.Cookie
+					c.mu.Unlock()
+					break wait
+				}
+				if stale != nil && stale(m) {
+					c.logf("%s: dropped a %T for an earlier attempt", c.name, m)
+					continue
+				}
+				return m, nil
+			case <-deadline:
+				break wait
 			}
-			return m, nil
-		case <-time.After(700 * time.Millisecond):
 		}
 	}
 	return nil, errNoReply
@@ -310,6 +320,9 @@ func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32,
 	m, err := c.request(proto.KindCreate, func(ck proto.Cookie) proto.Message {
 		return &proto.Create{Cookie: ck, Mode: mode, Game: game, DiscRev: rev, MaxPlayers: max, PackHash: hash, Local: local, Flags: flags,
 			HasNonce: !c.legacyCreate, Nonce: nonce}
+	}, func(m proto.Message) bool {
+		cd, ok := m.(*proto.Created)
+		return ok && cd.HasNonce && !c.legacyCreate && cd.Nonce != nonce
 	})
 	if err != nil {
 		return nil, 0, err
@@ -342,7 +355,7 @@ func (c *console) doJoin(code proto.Code, mode, rev uint8, game proto.GameID, ha
 	t0 := time.Now()
 	m, err := c.request(proto.KindJoin, func(ck proto.Cookie) proto.Message {
 		return &proto.Join{Cookie: ck, Code: code, Mode: mode, Game: game, DiscRev: rev, PackHash: hash, Local: local}
-	})
+	}, nil)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -123,7 +123,7 @@ well as by how each handler is written.
 
 The server tells the two forms apart by the payload length (36 or 44
 bytes); any other length is dropped. A Create with a nonce gets the
-52-byte Created below, which echoes it; a Create without one gets the
+53-byte Created below, which echoes it; a Create without one gets the
 44-byte Created of version 1, so the first clients keep working.
 
 **Why the nonce.** A console's requests all go out from one UDP socket.
