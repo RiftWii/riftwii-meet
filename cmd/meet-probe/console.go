@@ -137,8 +137,23 @@ func (c *console) fromServer(m proto.Message) {
 		}
 	case *proto.Room:
 		if c.inCode(m.Code) {
+			// A Room reply is the whole membership: anyone we still hold who
+			// is not in it has left, even if its PeerGone push was lost.
+			present := map[uint8]bool{}
 			for _, e := range m.Peers {
+				present[e.ID] = true
 				c.updateEntry(e)
+			}
+			c.mu.Lock()
+			var missing []uint8
+			for id := range c.peers {
+				if !present[id] {
+					missing = append(missing, id)
+				}
+			}
+			c.mu.Unlock()
+			for _, id := range missing {
+				c.updateEntry(proto.PeerEntry{ID: id, Flags: proto.PeerGone})
 			}
 		}
 	case *proto.Closed:

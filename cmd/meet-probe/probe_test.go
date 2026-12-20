@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RiftWii/riftwii-meet/meet"
+	"github.com/RiftWii/riftwii-meet/proto"
 )
 
 // startServer returns the UDP address and the HTTP list URL.
@@ -122,5 +123,34 @@ func TestLocalAddressIsTheSocketsOwn(t *testing.T) {
 	}
 	if l, err := parseLocal("192.168.1.20:53780"); err != nil || l.Port != 53780 {
 		t.Fatalf("%v %v", l, err)
+	}
+}
+
+// A Room reply is the whole membership: a member missing from it is dropped
+// even when its PeerGone push never arrived.
+func TestRoomReplyDropsMissingPeers(t *testing.T) {
+	c, err := newConsole("t", "127.0.0.1:9", func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	code := proto.Code{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'}
+	c.mu.Lock()
+	c.code, c.inRoom = code, true
+	c.mu.Unlock()
+	a := proto.PeerEntry{ID: 1, PubIP: [4]byte{127, 0, 0, 1}, PubPort: 40001}
+	b := proto.PeerEntry{ID: 2, PubIP: [4]byte{127, 0, 0, 1}, PubPort: 40002}
+	c.fromServer(&proto.Room{Code: code, Peers: []proto.PeerEntry{a, b}})
+	c.fromServer(&proto.Room{Code: code, Peers: []proto.PeerEntry{a}})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.peers[2] != nil || !c.gone[2] {
+		t.Fatal("member 2 was not dropped")
+	}
+	if _, ok := c.known[addrOf(b.PubIP, b.PubPort)]; ok {
+		t.Fatal("member 2's address is still accepted")
+	}
+	if c.peers[1] == nil {
+		t.Fatal("member 1 was dropped")
 	}
 }
