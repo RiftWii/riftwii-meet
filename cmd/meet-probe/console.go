@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -48,7 +49,6 @@ type console struct {
 	inRoom     bool
 	peers      map[uint8]*peer
 	gone       map[uint8]bool
-	known      map[netip.AddrPort]uint8 // where Punches are accepted from
 	closed     *proto.Closed
 }
 
@@ -69,8 +69,7 @@ func newConsoleOn(name, server string, port uint16, logf func(string, ...any)) (
 	}
 	c := &console{name: name, conn: conn, logf: logf, replies: make(chan proto.Message, 16),
 		server:  netip.AddrPortFrom(sa.AddrPort().Addr().Unmap(), sa.AddrPort().Port()),
-		cookies: map[byte]proto.Cookie{}, peers: map[uint8]*peer{}, gone: map[uint8]bool{},
-		known: map[netip.AddrPort]uint8{}}
+		cookies: map[byte]proto.Cookie{}, peers: map[uint8]*peer{}, gone: map[uint8]bool{}}
 	go c.readLoop()
 	return c, nil
 }
@@ -198,12 +197,7 @@ func targets(e proto.PeerEntry) []netip.AddrPort {
 func (c *console) updateEntry(e proto.PeerEntry) {
 	c.mu.Lock()
 	if e.Flags&proto.PeerGone != 0 {
-		if p := c.peers[e.ID]; p != nil {
-			for _, a := range targets(p.entry) {
-				delete(c.known, a)
-			}
-			delete(c.peers, e.ID)
-		}
+		delete(c.peers, e.ID)
 		c.gone[e.ID] = true
 		c.mu.Unlock()
 		c.logf("%s: member %d is gone", c.name, e.ID)
@@ -215,9 +209,6 @@ func (c *console) updateEntry(e proto.PeerEntry) {
 		return
 	}
 	c.peers[e.ID] = &peer{entry: e}
-	for _, a := range targets(e) {
-		c.known[a] = e.ID
-	}
 	c.mu.Unlock()
 	c.logf("%s: peer %d at %s (flags %d)", c.name, e.ID, addrOf(e.PubIP, e.PubPort), e.Flags)
 	go c.punchLoop(e.ID)
@@ -252,11 +243,15 @@ func (c *console) punchLoop(id uint8) {
 
 func (c *console) onPunch(from netip.AddrPort, p *proto.Punch) {
 	c.mu.Lock()
-	id, ok := c.known[from]
+	// Only peers the server named, and only from an address the server gave
+	// for that member: two members may report the same private address
+	// (separate homes behind one carrier-grade NAT), so the check goes by
+	// the member ID the Punch names, not by the address alone.
+	id := p.MemberID
 	pe := c.peers[id]
-	if !ok || pe == nil || p.Code != c.code || p.MemberID != id {
+	if pe == nil || p.Code != c.code || !slices.Contains(targets(pe.entry), from) {
 		c.mu.Unlock()
-		return // only peers the server named, from the addresses it gave
+		return
 	}
 	first := !pe.direct
 	pe.direct = true
@@ -315,7 +310,7 @@ func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32,
 	case *proto.Created:
 		c.mu.Lock()
 		c.code, c.id, c.token, c.keepaliveS, c.inRoom = m.Code, m.MemberID, m.Token, m.KeepaliveS, true
-		c.peers, c.gone, c.known, c.closed = map[uint8]*peer{}, map[uint8]bool{}, map[netip.AddrPort]uint8{}, nil
+		c.peers, c.gone, c.closed = map[uint8]*peer{}, map[uint8]bool{}, nil
 		c.mu.Unlock()
 		c.logf("%s: created room %s in %v; the server sees us as %s; reporting local %s", c.name, proto.FormatCode(m.Code),
 			time.Since(t0).Round(time.Millisecond), addrOf(m.PubIP, m.PubPort), localStr(local))
@@ -339,7 +334,7 @@ func (c *console) doJoin(code proto.Code, mode, rev uint8, game proto.GameID, ha
 		c.mu.Lock()
 		fresh := !c.inRoom || c.code != m.Code
 		if fresh {
-			c.peers, c.gone, c.known, c.closed = map[uint8]*peer{}, map[uint8]bool{}, map[netip.AddrPort]uint8{}, nil
+			c.peers, c.gone, c.closed = map[uint8]*peer{}, map[uint8]bool{}, nil
 		}
 		c.code, c.id, c.token, c.keepaliveS, c.inRoom = m.Code, m.MemberID, m.Token, m.KeepaliveS, true
 		c.mu.Unlock()

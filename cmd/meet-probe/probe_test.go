@@ -147,10 +147,43 @@ func TestRoomReplyDropsMissingPeers(t *testing.T) {
 	if c.peers[2] != nil || !c.gone[2] {
 		t.Fatal("member 2 was not dropped")
 	}
-	if _, ok := c.known[addrOf(b.PubIP, b.PubPort)]; ok {
-		t.Fatal("member 2's address is still accepted")
+	c.mu.Unlock()
+	c.onPunch(addrOf(b.PubIP, b.PubPort), &proto.Punch{Code: code, MemberID: 2, Flags: 1})
+	c.mu.Lock()
+	if c.peers[2] != nil {
+		t.Fatal("a Punch from member 2 was accepted after it left")
 	}
 	if c.peers[1] == nil {
 		t.Fatal("member 1 was dropped")
+	}
+}
+
+// Two members may report the same private address (separate homes behind one
+// carrier-grade NAT): a Punch is checked against the member it names, so the
+// second report doesn't take the first member's address away.
+func TestSharedPrivateAddressKeepsBothPeers(t *testing.T) {
+	c, err := newConsole("t", "127.0.0.1:9", func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	code := proto.Code{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'}
+	c.mu.Lock()
+	c.code, c.inRoom = code, true
+	c.mu.Unlock()
+	lan := proto.Local{IP: [4]byte{192, 168, 1, 2}, Port: 53780}
+	a := proto.PeerEntry{ID: 1, Flags: proto.PeerSameNAT, PubIP: [4]byte{203, 0, 113, 1}, PubPort: 40001, Local: lan}
+	b := proto.PeerEntry{ID: 2, Flags: proto.PeerSameNAT, PubIP: [4]byte{203, 0, 113, 1}, PubPort: 40002, Local: lan}
+	c.fromServer(&proto.Room{Code: code, Peers: []proto.PeerEntry{a, b}})
+	from := addrOf(lan.IP, lan.Port)
+	c.onPunch(from, &proto.Punch{Code: code, MemberID: 1, Flags: 1})                       // a reply: nothing is sent back
+	c.onPunch(addrOf(b.PubIP, b.PubPort), &proto.Punch{Code: code, MemberID: 1, Flags: 1}) // member 2's address, member 1's ID
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.peers[1].direct {
+		t.Fatal("member 1's Punch from the shared private address was refused")
+	}
+	if c.peers[2].direct {
+		t.Fatal("member 2 marked direct without a Punch naming it")
 	}
 }
