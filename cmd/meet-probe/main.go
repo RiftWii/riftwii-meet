@@ -22,7 +22,7 @@ import (
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  meet-probe host -server ADDR -game GAMEID [-mode lan|netplay] [-pack HEX] [-rev N] [-max N] [-local IP:PORT] [-public]
+  meet-probe host -server ADDR -game GAMEID [-mode lan|netplay] [-pack HEX] [-rev N] [-max N] [-local IP:PORT] [-public] [-legacy-create]
   meet-probe join -server ADDR -code KART-42QX -game GAMEID [-mode lan|netplay] [-pack HEX] [-rev N] [-local IP:PORT]
   meet-probe selftest -server ADDR [-http URL]
   meet-probe rooms -http URL [-game GAMEID]`)
@@ -83,6 +83,7 @@ func runRoom(role string, args []string) int {
 	rev := fs.Uint("rev", 0, "disc revision")
 	max := fs.Uint("max", 4, "max players (host)")
 	public := fs.Bool("public", false, "list the room in the public room list (host)")
+	legacy := fs.Bool("legacy-create", false, "send the protocol version 1 Create, with no attempt nonce (host)")
 	local := fs.String("local", "", "report this LAN address as IP:PORT (a private IPv4) and bind the socket to that port; default: this machine's own LAN address and the socket's real port")
 	noLocal := fs.Bool("no-local", false, "report no local address")
 	codeS := fs.String("code", "", "room code (join)")
@@ -153,6 +154,7 @@ func runRoom(role string, args []string) int {
 	}
 
 	if role == "host" {
+		c.legacyCreate = *legacy
 		_, ec, err := c.doCreate(mode, uint8(*rev), uint8(*max), g, hash, loc, *public)
 		if err != nil || ec != 0 {
 			logf("create failed: %v %s", err, errName(ec))

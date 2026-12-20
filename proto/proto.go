@@ -95,6 +95,7 @@ const (
 	TokenLen  = 16
 	GameIDLen = 6
 	PeerLen   = 22
+	NonceLen  = 8 // Create's attempt nonce, echoed in Created
 	MaxPeers  = 7
 	// CodeAlphabet has no 0, 1, I or O; 32 symbols, so 8 give 40 bits.
 	CodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -136,6 +137,11 @@ type Create struct {
 	PackHash   uint32
 	Local      Local
 	Flags      uint8 // CreatePublic; other bits must be 0
+	// HasNonce marks a version-2 Create, which ends in an 8-byte attempt
+	// nonce the server echoes in Created. A Create without it (the first
+	// clients) is 8 bytes shorter and gets the short Created.
+	HasNonce bool
+	Nonce    [NonceLen]byte
 }
 type Created struct {
 	Code       Code
@@ -146,6 +152,12 @@ type Created struct {
 	KeepaliveS uint16
 	PubIP      [4]byte
 	PubPort    uint16
+	// HasNonce marks the long Created, the answer to a Create that carried
+	// a nonce: it echoes that nonce and the room's flags (CreatePublic),
+	// so a console can tell the reply to its own attempt from a late one.
+	HasNonce bool
+	Nonce    [NonceLen]byte
+	Flags    uint8
 }
 type Join struct {
 	Cookie   Cookie
@@ -316,6 +328,9 @@ func Encode(m Message) []byte {
 		p = binary.BigEndian.AppendUint32(p, m.PackHash)
 		p = appendLocal(p, m.Local)
 		p = append(p, m.Flags)
+		if m.HasNonce {
+			p = append(p, m.Nonce[:]...)
+		}
 	case *Created:
 		p = append(p, m.Code[:]...)
 		p = append(p, m.Token[:]...)
@@ -324,6 +339,10 @@ func Encode(m Message) []byte {
 		p = put16(p, m.KeepaliveS)
 		p = append(p, m.PubIP[:]...)
 		p = put16(p, m.PubPort)
+		if m.HasNonce {
+			p = append(p, m.Nonce[:]...)
+			p = append(p, m.Flags)
+		}
 	case *Join:
 		p = append(p, m.Cookie[:]...)
 		p = append(p, m.Code[:]...)
@@ -459,6 +478,10 @@ func Decode(b []byte) (Message, error) {
 		v.PackHash = r.u32()
 		v.Local = r.local()
 		v.Flags = r.u8()
+		if len(r.b) == NonceLen { // the only other size Decode accepts is none left
+			v.HasNonce = true
+			copy(v.Nonce[:], r.take(NonceLen))
+		}
 		if r.err == nil && (!ValidGameID(v.Game) || v.Flags&^createKnown != 0) {
 			return nil, ErrField
 		}
@@ -473,7 +496,12 @@ func Decode(b []byte) (Message, error) {
 		v.KeepaliveS = r.u16()
 		copy(v.PubIP[:], r.take(4))
 		v.PubPort = r.u16()
-		if r.err == nil && !ValidCode(v.Code) {
+		if len(r.b) == NonceLen+1 {
+			v.HasNonce = true
+			copy(v.Nonce[:], r.take(NonceLen))
+			v.Flags = r.u8()
+		}
+		if r.err == nil && (!ValidCode(v.Code) || v.Flags&^createKnown != 0) {
 			return nil, ErrField
 		}
 		m = v
