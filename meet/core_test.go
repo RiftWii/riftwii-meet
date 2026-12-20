@@ -393,7 +393,10 @@ func TestNoAmplification(t *testing.T) {
 		rng.Read(tok[:])
 		switch kinds[rng.Intn(len(kinds))] {
 		case proto.KindCreate:
-			m = &proto.Create{Cookie: ck, Mode: uint8(rng.Intn(3)), Game: game, MaxPlayers: uint8(rng.Intn(10))}
+			cr := &proto.Create{Cookie: ck, Mode: uint8(rng.Intn(3)), Game: game, MaxPlayers: uint8(rng.Intn(10)),
+				HasNonce: rng.Intn(2) == 0}
+			rng.Read(cr.Nonce[:])
+			m = cr
 		case proto.KindJoin:
 			m = &proto.Join{Cookie: ck, Code: c.Code, Mode: 1, Game: game}
 		case proto.KindKeepalive:

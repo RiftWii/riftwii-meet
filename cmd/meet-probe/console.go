@@ -316,13 +316,17 @@ func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32,
 	// and only a Created that echoes it (and the public flag asked for) is
 	// the answer to this attempt, as a console checks it.
 	var nonce [proto.NonceLen]byte
-	rand.Read(nonce[:])
+	if _, err := rand.Read(nonce[:]); err != nil { // crypto/rand
+		return nil, 0, err
+	}
 	m, err := c.request(proto.KindCreate, func(ck proto.Cookie) proto.Message {
 		return &proto.Create{Cookie: ck, Mode: mode, Game: game, DiscRev: rev, MaxPlayers: max, PackHash: hash, Local: local, Flags: flags,
 			HasNonce: !c.legacyCreate, Nonce: nonce}
 	}, func(m proto.Message) bool {
 		cd, ok := m.(*proto.Created)
-		return ok && cd.HasNonce && !c.legacyCreate && cd.Nonce != nonce
+		// A version 1 console cannot tell attempts apart; a long Created can
+		// only answer some other (version 2) request, so it is dropped too.
+		return ok && cd.HasNonce && (c.legacyCreate || cd.Nonce != nonce)
 	})
 	if err != nil {
 		return nil, 0, err
@@ -331,7 +335,7 @@ func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32,
 	case *proto.Created:
 		switch {
 		case c.legacyCreate && m.HasNonce:
-			return nil, 0, errors.New("a Create without a nonce got the long Created, which the first clients cannot decode")
+			return nil, 0, errors.New("a Create without a nonce got the long Created, which the first Wii clients refuse")
 		case !c.legacyCreate && !m.HasNonce:
 			return nil, 0, errors.New("the Created does not echo the attempt nonce (a server older than protocol version 2?)")
 		case !c.legacyCreate && (m.Nonce != nonce || m.Flags != flags):

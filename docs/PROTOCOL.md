@@ -5,7 +5,12 @@ flag in Created, so a console can tell the answer to the request it has in
 flight from a late answer to an earlier one (see Create). It is
 compatible both ways: the envelope's version byte stays 1, a version 1
 Create (no nonce) is answered exactly as before, and only a Create that
-carries a nonce gets the longer Created.
+carries a nonce gets the longer Created. **Never send a version byte of
+2**: every server refuses it.
+
+A console that sends a nonce needs a server of version 2: a version 1
+server drops the 52-byte Create as a bad length, so it never answers with
+the short Created. The server is updated before any console sends nonces.
 
 The meeting server hands out short room codes and tells the consoles in a
 room each other's public address, so they can open a direct UDP path
@@ -131,7 +136,17 @@ If it gives up on a Create (no reply in time) and sends another, say
 Unlisted after Public, a late Created for the first could otherwise be
 taken as the answer to the second, and show the wrong room. A console
 accepts a Created only if its nonce is the one in flight and its public
-flag is the one it asked for, and drops any other.
+flag is the one it asked for, and drops any other without a reply. (The
+server only ever answers with the flag that was asked for; checking it too
+is defence in depth.)
+
+What the nonce does not cover: a late *request*. If Create A is delayed
+in the network and Create B, sent after it, is answered first, A can still
+arrive with a cookie that is good and replace B's room (a host alone in
+its room is moved, see above). The console drops A's Created, since its
+nonce is old, and finds out at its next Keepalive for B, which gets
+Closed (reason 5). It then asks for a room again. A host with guests is
+never moved this way (error 12).
 
 Reply **Created**, or Error. A console that is already in a room is
 taken out of it first, except that a Create repeated by the host of an
@@ -164,9 +179,11 @@ The nonce is the one in the Create being answered, also when that Create
 is a repeat of an open room's (same settings): the room, code and token
 are the same, and the new attempt is named.
 
-Error replies carry no nonce (see Error); a console that has started a
-new attempt should treat an Error to Create as the answer to it only while
-no earlier Create could still be in the network.
+Error replies carry no nonce. An Error to Create that arrives while a
+newer attempt is in flight can be a late answer to an earlier one; the
+worst it does is end the newer attempt early, and the player asks again.
+A console that wants to avoid even that can wait for the Create timeout
+of the earlier attempt to pass before starting a new one.
 
 ### Join (0x12), console to server, 50 bytes
 

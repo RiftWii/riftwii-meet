@@ -220,6 +220,21 @@ func TestCreateNonceSizes(t *testing.T) {
 			t.Errorf("Created %d bytes short accepted", cut)
 		}
 	}
+	short := Encode(&Created{Code: code("ABCD2345")})
+	for _, n := range []int{1, 7, 8, 10} { // a short Created with extra bytes that are not nonce+flags
+		b := append(append([]byte(nil), short...), make([]byte, n)...)
+		b[7] = byte(len(b) - HeaderLen)
+		if _, err := Decode(b); err == nil {
+			t.Errorf("Created with %d extra bytes accepted", n)
+		}
+	}
+	// A Create too short for its fixed fields, padded to 8 bytes past them,
+	// is still refused (the nonce is only read once the fields are whole).
+	b8 := append([]byte(nil), long[:HeaderLen+8]...)
+	b8[7] = 8
+	if _, err := Decode(b8); err == nil {
+		t.Error("8-byte Create accepted")
+	}
 	bad := Encode(&Created{Code: code("ABCD2345"), HasNonce: true, Flags: 2})
 	if _, err := Decode(bad); err == nil {
 		t.Error("Created with an unknown flag bit accepted")

@@ -14,8 +14,14 @@ import (
 
 // Header layout: "RWBA", version, kind, big-endian 16-bit payload length.
 const (
-	Version   = 1
-	HeaderLen = 8
+	// Version is the envelope's version byte. Protocol version 2 (the
+	// Create attempt nonce) keeps it at 1: its fields are told apart by
+	// size, so a version 1 console is never refused.
+	Version = 1
+	// ProtocolVersion is the docs/PROTOCOL.md version this package speaks.
+	// It is never sent.
+	ProtocolVersion = 2
+	HeaderLen       = 8
 	// MaxDatagram is the largest datagram the server will ever read or
 	// build. The largest real message (Joined with 7 peers) is 142 bytes.
 	MaxDatagram = 256
@@ -478,7 +484,7 @@ func Decode(b []byte) (Message, error) {
 		v.PackHash = r.u32()
 		v.Local = r.local()
 		v.Flags = r.u8()
-		if len(r.b) == NonceLen { // the only other size Decode accepts is none left
+		if r.err == nil && len(r.b) == NonceLen { // version 2; any other leftover is refused below
 			v.HasNonce = true
 			copy(v.Nonce[:], r.take(NonceLen))
 		}
@@ -496,7 +502,7 @@ func Decode(b []byte) (Message, error) {
 		v.KeepaliveS = r.u16()
 		copy(v.PubIP[:], r.take(4))
 		v.PubPort = r.u16()
-		if len(r.b) == NonceLen+1 {
+		if r.err == nil && len(r.b) == NonceLen+1 { // version 2
 			v.HasNonce = true
 			copy(v.Nonce[:], r.take(NonceLen))
 			v.Flags = r.u8()
