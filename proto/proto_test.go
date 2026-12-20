@@ -63,8 +63,8 @@ func TestSizes(t *testing.T) {
 		}
 	}
 	full := &Joined{Code: code("ABCD2345"), Peers: make([]PeerEntry, MaxPeers)}
-	if n := len(Encode(full)); n != 142 {
-		t.Errorf("biggest message is %d bytes, doc says 142", n)
+	if n := len(Encode(full)); n != 200 {
+		t.Errorf("biggest message is %d bytes, doc says 200", n)
 	}
 	if Encode(&Joined{Peers: make([]PeerEntry, MaxPeers+1)}) != nil {
 		t.Error("encoded too many peers")
@@ -96,11 +96,11 @@ func TestRejects(t *testing.T) {
 	}
 	// A Joined that claims more peers than allowed or than it carries.
 	j := Encode(&Joined{Code: code("ABCD2345"), Peers: make([]PeerEntry, 2)})
-	j[HeaderLen+CodeLen+16+1+2+2+6] = 9
+	j[HeaderLen+CodeLen+16+1+2+2+6+2] = 9
 	if _, err := Decode(j); err == nil {
 		t.Error("peer count 9 accepted")
 	}
-	j[HeaderLen+CodeLen+16+1+2+2+6] = 3
+	j[HeaderLen+CodeLen+16+1+2+2+6+2] = 3
 	if _, err := Decode(j); err == nil {
 		t.Error("peer count beyond the payload accepted")
 	}

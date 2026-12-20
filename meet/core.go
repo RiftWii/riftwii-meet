@@ -120,6 +120,7 @@ type room struct {
 	created time.Time
 	members []*member // members[0] is always the host
 	nextID  int       // member ids are never reused within a room
+	gen     uint16    // roster generation: changes with every join and leave
 }
 
 // Core is the whole server state. All methods are safe for concurrent use.
@@ -267,25 +268,50 @@ func errOut(to netip.AddrPort, forKind, code uint8) []Out {
 	return []Out{{to, proto.Encode(&proto.Error{ForKind: forKind, Code: code})}}
 }
 
-func entryFor(m *member, host bool, to *member) proto.PeerEntry {
-	e := proto.PeerEntry{ID: m.id, Local: m.local}
-	a := m.addr.Addr().As4()
-	e.PubIP = a
+// pair is the secret two members of a room share (it is a keyed hash, so
+// it needs no storage): a Punch must carry it, which ties the Punch to this
+// room and to this pair, whatever address or member id it claims.
+func (c *Core) pair(r *room, a, b uint8) [8]byte {
+	if a > b {
+		a, b = b, a
+	}
+	h := hmac.New(sha256.New, c.secret[:])
+	var buf [10]byte
+	binary.BigEndian.PutUint64(buf[:8], r.serial)
+	buf[8], buf[9] = a, b
+	h.Write([]byte("pair"))
+	h.Write(buf[:])
+	var out [8]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+// entryFor describes m to the member to (nil: nobody in particular, as in a
+// "gone" push). m's local address goes only to a recipient behind the same
+// public address; everyone else gets it zeroed. The pair secret goes only
+// to the two members it belongs to.
+func (c *Core) entryFor(r *room, m *member, host bool, to *member) proto.PeerEntry {
+	e := proto.PeerEntry{ID: m.id}
+	e.PubIP = m.addr.Addr().As4()
 	e.PubPort = m.addr.Port()
 	if host {
 		e.Flags |= proto.PeerHost
 	}
-	if to != nil && to.addr.Addr() == m.addr.Addr() {
-		e.Flags |= proto.PeerSameNAT
+	if to != nil {
+		e.Pair = c.pair(r, m.id, to.id)
+		if to.addr.Addr() == m.addr.Addr() {
+			e.Flags |= proto.PeerSameNAT
+			e.Local = m.local
+		}
 	}
 	return e
 }
 
-func (r *room) peersFor(to *member) []proto.PeerEntry {
+func (c *Core) peersFor(r *room, to *member) []proto.PeerEntry {
 	var out []proto.PeerEntry
 	for i, m := range r.members {
 		if m != to {
-			out = append(out, entryFor(m, i == 0, to))
+			out = append(out, c.entryFor(r, m, i == 0, to))
 		}
 	}
 	return out
@@ -410,6 +436,12 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 		old.public == (m.Flags&proto.CreatePublic != 0) {
 		old.members[0].lastSeen = now
 		return []Out{{src, c.created(old)}}
+	}
+	// A host with guests keeps its room: a Create (or Join) delayed on the
+	// network, still carrying a valid cookie, must not be able to replace a
+	// newer room and drop the guests in it. To start another, Leave first.
+	if oldHost && len(old.members) > 1 {
+		return errOut(src, proto.KindCreate, proto.ErrHostingGuests)
 	}
 	if !c.create.allow(ip, now) {
 		return errOut(src, proto.KindCreate, proto.ErrRateLimited)
@@ -537,16 +569,20 @@ func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 	if r.nextID > 255 {
 		return fail(proto.ErrRoomFull, false)
 	}
+	if cur := c.byAddr[src]; cur != nil && cur != r && cur.members[0].addr == src && len(cur.members) > 1 {
+		return fail(proto.ErrHostingGuests, false) // see doCreate
+	}
 	outs := c.removeAddr(src) // a console is in one room at a time
 	id := uint8(r.nextID)
 	r.nextID++
 	nm := &member{id: id, addr: src, local: m.Local, lastSeen: now}
 	randBytes(nm.token[:])
 	// Introduce the newcomer to everyone already in the room, and only them.
-	for _, mm := range r.members {
-		outs = append(outs, Out{mm.addr, proto.Encode(&proto.Peer{Code: r.code, Entry: entryFor(nm, false, mm)})})
-	}
+	r.gen++
 	r.members = append(r.members, nm)
+	for _, mm := range r.members[:len(r.members)-1] {
+		outs = append(outs, Out{mm.addr, proto.Encode(&proto.Peer{Code: r.code, Gen: r.gen, Entry: c.entryFor(r, nm, false, mm)})})
+	}
 	c.byAddr[src] = r
 	c.stats.Joined++
 	c.cfg.Logger.Info("member joined", "room", r.serial, "id", id, "members", len(r.members), "who", c.tag(src))
@@ -558,7 +594,7 @@ func (c *Core) joined(r *room, m *member) []byte {
 		Code: r.code, Token: m.token, MemberID: m.id,
 		TimeoutS: c.timeoutS(), KeepaliveS: c.keepaliveS(),
 		PubIP: m.addr.Addr().As4(), PubPort: m.addr.Port(),
-		Peers: r.peersFor(m)})
+		Gen: r.gen, Peers: c.peersFor(r, m)})
 }
 
 func (c *Core) auth(src netip.AddrPort, code proto.Code, id uint8, tok proto.Token) (*room, *member) {
@@ -580,7 +616,7 @@ func (c *Core) doKeepalive(src netip.AddrPort, k *proto.Keepalive, now time.Time
 		return []Out{{src, proto.Encode(&proto.Closed{Code: k.Code, Reason: proto.ClosedUnknown})}}, false
 	}
 	m.lastSeen = now
-	return []Out{{src, proto.Encode(&proto.Room{Code: r.code, Peers: r.peersFor(m)})}}, true
+	return []Out{{src, proto.Encode(&proto.Room{Code: r.code, Gen: r.gen, Peers: c.peersFor(r, m)})}}, true
 }
 
 func (c *Core) doLeave(src netip.AddrPort, l *proto.Leave) ([]Out, bool) {
@@ -616,14 +652,15 @@ func (c *Core) removeMember(r *room, m *member, hostReason uint8) []Out {
 		}
 	}
 	delete(c.byAddr, m.addr)
-	gone := entryFor(m, false, nil)
+	r.gen++
+	gone := c.entryFor(r, m, false, nil)
 	gone.Flags |= proto.PeerGone
 	for _, o := range r.members {
 		e := gone
 		if o.addr.Addr() == m.addr.Addr() {
 			e.Flags |= proto.PeerSameNAT
 		}
-		outs = append(outs, Out{o.addr, proto.Encode(&proto.Peer{Code: r.code, Entry: e})})
+		outs = append(outs, Out{o.addr, proto.Encode(&proto.Peer{Code: r.code, Gen: r.gen, Entry: e})})
 	}
 	c.cfg.Logger.Info("member left", "room", r.serial, "id", m.id, "members", len(r.members))
 	return outs

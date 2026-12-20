@@ -119,7 +119,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	// The host is introduced to the newcomer.
 	p := e.only(outs, "1.1.1.1:1000").(*proto.Peer)
-	if p.Entry.PubIP != [4]byte{2, 2, 2, 2} || p.Entry.PubPort != 2000 || p.Entry.Local.Port != 53780 {
+	if p.Entry.PubIP != [4]byte{2, 2, 2, 2} || p.Entry.PubPort != 2000 || p.Entry.Local != (proto.Local{}) { // other networks: no local address
 		t.Fatalf("bad Peer %+v", p)
 	}
 	// Keepalive returns the room.

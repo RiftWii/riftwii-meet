@@ -63,7 +63,7 @@ ours.
 - **cookie**: 16 bytes; see Verification.
 - **local**: 6 bytes: IPv4 (4) and UDP port (2) the console believes it
   has (`0.0.0.0:0` if unknown). A hint; see Local addresses.
-- **peer entry** (14 bytes):
+- **peer entry** (22 bytes):
 
 | Size | Field |
 |---|---|
@@ -71,7 +71,8 @@ ours.
 | 1 | flags: bit 0 host, bit 1 gone, bit 2 same NAT |
 | 4 | public IPv4, as the server saw it |
 | 2 | public UDP port, as the server saw it |
-| 6 | local (as the member reported it) |
+| 6 | local, as the member reported it: **filled in only when flag bit 2 is set**, that is, only for a recipient behind the same public address; zero otherwise (a console on another network never learns another console's LAN address; the decoder refuses an entry with a local address and no flag) |
+| 8 | pair secret: a random-looking value shared by exactly the two members this entry is about (the recipient and the member described), the same in both of their entries for each other; zero in a "gone" entry. A Punch between them must carry it |
 
 - **mode**: 1 = GameCube LAN play (Broadband Adapter), 2 = netplay.
 
@@ -117,6 +118,13 @@ taken out of it first, except that a Create repeated by the host of an
 open room with the same settings, the same local address and the same public flag (the reply was lost) gets the same
 Created again, and costs nothing: the room, its code and its members stay.
 
+**A host with guests keeps its room.** A Create (or a Join to another
+room) from a console that hosts a room with other members in it is refused
+with error 12 and changes nothing: a request delayed in the network, with
+a cookie that is still good, must not be able to replace a newer room and
+drop its guests. To start another room, send Leave first (which closes the
+old one). A host alone in its room, or a guest, is moved as before.
+
 ### Created (0x11), 44 bytes
 
 | Size | Field |
@@ -147,7 +155,7 @@ the same Join again (its Joined was lost: same room, game, revision, pack
 and local address) gets the same Joined back before any rate or failure
 limit applies.
 
-### Joined (0x13), 44 + 14 x peers bytes (at most 7 peers, 142 total)
+### Joined (0x13), 46 + 22 x peers bytes (at most 7 peers, 200 total)
 
 | Size | Field |
 |---|---|
@@ -158,8 +166,9 @@ limit applies.
 | 2 | keepalive interval, seconds |
 | 4 | public IPv4 |
 | 2 | public port |
+| 2 | roster generation (see Roster order) |
 | 1 | peer count (0 to 7) |
-| 14 x n | peer entries: everyone else in the room |
+| 22 x n | peer entries: everyone else in the room |
 
 Each existing member is sent a **Peer** message at the same moment.
 
@@ -185,6 +194,7 @@ Reasons:
 | 9 | address room limit | this address already hosts its share of rooms |
 | 10 | server busy | the server's room limit is reached, or joins are paused for everyone for a few seconds (see Guessing codes) |
 | 11 | address seat limit | this address already holds its share of seats in that room |
+| 12 | host with guests | this console hosts a room that has guests; Leave it first |
 
 Order of checks in Join: rate limit, joins paused, local address, room
 exists, mode, game, revision, pack, room full, seats per address. Only
@@ -193,12 +203,13 @@ a refused Join leaves it where it was. Errors reach only a verified
 address. A wrong code or a mismatch costs extra rate-limit tokens; "room
 full" and "seat limit" do not, since they are not code guesses.
 
-### Peer (0x15), server to every other member, 30 bytes
+### Peer (0x15), server to every other member, 40 bytes
 
 | Size | Field |
 |---|---|
 | 8 | room code |
-| 14 | the peer entry of the member who joined, or, with flag bit 1, who left or timed out |
+| 2 | roster generation after this change |
+| 22 | the peer entry of the member who joined, or, with flag bit 1, who left or timed out |
 
 A push can be lost like any UDP datagram. Keepalive replies carry the
 whole list, so a console recovers within one keepalive interval.
@@ -216,13 +227,35 @@ port) used for Create or Join. Reply **Room**. If the room, member id,
 token or source address does not match, the reply is **Closed** with
 reason 5 (17 bytes, less than the 33-byte request), and nothing about any room.
 
-### Room (0x17), 17 + 14 x peers bytes
+### Room (0x17), 19 + 22 x peers bytes
 
 | Size | Field |
 |---|---|
 | 8 | room code |
+| 2 | roster generation the list is as of |
 | 1 | peer count |
-| 14 x n | peer entries: everyone else |
+| 22 x n | peer entries: everyone else |
+
+### Roster order
+
+Peer and Room can overtake each other on the network. Each room has a
+16-bit roster generation that starts at 0 when the room is created and goes
+up by one with every join and every leave. Joined, Peer and Room carry it.
+Compare generations in wrapping order (`int16(a - b) > 0` means a is
+newer). A client keeps the generation of the last full list it applied
+(Joined or Room, a host starts at 0) and the highest generation it has seen
+in anything, and:
+
+- **Room older than the last full list:** ignore it.
+- **Room otherwise:** add or update everyone it lists. Remove a member it
+  does not list **only if** the Room is at least as new as everything else
+  the client has seen; a Room older than a Peer the client has applied may
+  predate that join, so absence from it proves nothing.
+- **Peer with the gone flag:** final. Remember the id: ids are never reused
+  in a room, so ignore any later entry for it.
+- **Peer join not newer than the last full list:** ignore it; the list
+  already shows the member, or shows that the member has left.
+- **Any other Peer join:** apply it.
 
 ### Leave (0x18), member to server, 33 bytes
 
@@ -248,7 +281,7 @@ maximum age (the other members get the room's reason too).
 
 16-byte cookie. See Verification.
 
-### Punch (0x1B), console to console, 26 bytes
+### Punch (0x1B), console to console, 34 bytes
 
 Never sent to the server (it drops it). Both consoles send it from the
 socket they used for the server to each peer, about every 100 ms, for at
@@ -270,7 +303,17 @@ with flag bit 0 set, to the address the Punch came from.
 | 8 | room code |
 | 1 | sender's member id |
 | 1 | flags, bit 0: this is the reply |
+| 8 | pair secret, from the peer entry of the member it is sent to |
 | 8 | nonce, echoed in the reply |
+
+A console accepts a Punch only if its room code is the console's room, its
+member id names a member in the console's list, it carries the pair secret
+from that member's entry, **and** it comes from one of the addresses the
+entry allows (the public one, or the local one under the same-NAT rule).
+The secret binds a Punch to this room and this pair, so a Punch is not
+proof of anything when it lacks it: the local address in an entry is only a
+member's own claim, and anyone who learns a room code, a member id or
+an address still cannot forge one. Replies carry the same secret.
 
 The path is open when a Punch with your nonce comes back, or any Punch
 from that peer arrives. Use the address it came from from then on.

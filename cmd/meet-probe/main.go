@@ -206,6 +206,7 @@ func errName(code uint8) string {
 		proto.ErrPackMismatch: "pack mismatch", proto.ErrModeMismatch: "mode mismatch",
 		proto.ErrRateLimited: "rate limited", proto.ErrAddressRooms: "address room limit",
 		proto.ErrServerBusy: "server busy", proto.ErrAddressMembers: "address seat limit",
+		proto.ErrHostingGuests: "host with guests: leave first",
 	}
 	if n, ok := names[code]; ok {
 		return fmt.Sprintf("error %d (%s)", code, n)

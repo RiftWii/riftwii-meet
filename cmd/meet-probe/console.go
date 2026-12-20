@@ -50,7 +50,16 @@ type console struct {
 	peers      map[uint8]*peer
 	gone       map[uint8]bool
 	closed     *proto.Closed
+
+	// Roster order: snapGen is the generation of the last full list applied
+	// (Joined or Room), maxGen the highest generation seen in anything.
+	haveGen bool
+	snapGen uint16
+	maxGen  uint16
 }
+
+// newerGen reports whether a is after b in wrapping 16-bit order.
+func newerGen(a, b uint16) bool { return int16(a-b) > 0 }
 
 func newConsole(name, server string, logf func(string, ...any)) (*console, error) {
 	return newConsoleOn(name, server, 0, logf)
@@ -132,33 +141,11 @@ func (c *console) fromServer(m proto.Message) {
 	switch m := m.(type) {
 	case *proto.Peer:
 		if c.inCode(m.Code) {
-			c.updateEntry(m.Entry)
+			c.onPeer(m)
 		}
 	case *proto.Room:
 		if c.inCode(m.Code) {
-			// A Room reply is the whole membership: anyone we still hold who
-			// is not in it has left, even if its PeerGone push was lost.
-			present := map[uint8]bool{}
-			for _, e := range m.Peers {
-				present[e.ID] = true
-				c.updateEntry(e)
-			}
-			c.mu.Lock()
-			var missing []uint8
-			for id := range c.peers {
-				if !present[id] {
-					missing = append(missing, id)
-				}
-			}
-			c.mu.Unlock()
-			for _, id := range missing {
-				// Inferred from absence only: no tombstone, since an older
-				// snapshot could arrive late and a member may be in it again.
-				c.mu.Lock()
-				delete(c.peers, id)
-				c.mu.Unlock()
-				c.logf("%s: member %d is not in the room any more", c.name, id)
-			}
+			c.onRoom(m)
 		}
 	case *proto.Closed:
 		c.mu.Lock()
@@ -236,7 +223,7 @@ func (c *console) punchLoop(id uint8) {
 			return
 		}
 		ts := targets(p.entry)
-		pk := &proto.Punch{Code: c.code, MemberID: c.id}
+		pk := &proto.Punch{Code: c.code, MemberID: c.id, Token: p.entry.Pair}
 		c.mu.Unlock()
 		rand.Read(pk.Nonce[:])
 		for _, t := range ts {
@@ -261,7 +248,7 @@ func (c *console) onPunch(from netip.AddrPort, p *proto.Punch) {
 	// the member ID the Punch names, not by the address alone.
 	id := p.MemberID
 	pe := c.peers[id]
-	if pe == nil || p.Code != c.code || !slices.Contains(targets(pe.entry), from) {
+	if pe == nil || p.Code != c.code || p.Token != pe.entry.Pair || !slices.Contains(targets(pe.entry), from) {
 		c.mu.Unlock()
 		return
 	}
@@ -270,7 +257,7 @@ func (c *console) onPunch(from netip.AddrPort, p *proto.Punch) {
 	me := c.id
 	c.mu.Unlock()
 	if p.Flags&1 == 0 {
-		r := &proto.Punch{Code: p.Code, MemberID: me, Flags: 1, Nonce: p.Nonce}
+		r := &proto.Punch{Code: p.Code, MemberID: me, Flags: 1, Token: p.Token, Nonce: p.Nonce}
 		c.sendTo(from, proto.Encode(r))
 	}
 	if first {
@@ -323,6 +310,7 @@ func (c *console) doCreate(mode, rev, max uint8, game proto.GameID, hash uint32,
 		c.mu.Lock()
 		c.code, c.id, c.token, c.keepaliveS, c.inRoom = m.Code, m.MemberID, m.Token, m.KeepaliveS, true
 		c.peers, c.gone, c.closed = map[uint8]*peer{}, map[uint8]bool{}, nil
+		c.haveGen, c.snapGen, c.maxGen = true, 0, 0 // a new room starts at generation 0
 		c.mu.Unlock()
 		c.logf("%s: created room %s in %v; the server sees us as %s; reporting local %s", c.name, proto.FormatCode(m.Code),
 			time.Since(t0).Round(time.Millisecond), addrOf(m.PubIP, m.PubPort), localStr(local))
@@ -347,6 +335,14 @@ func (c *console) doJoin(code proto.Code, mode, rev uint8, game proto.GameID, ha
 		fresh := !c.inRoom || c.code != m.Code
 		if fresh {
 			c.peers, c.gone, c.closed = map[uint8]*peer{}, map[uint8]bool{}, nil
+			c.haveGen = false
+		}
+		if !c.haveGen || !newerGen(c.snapGen, m.Gen) {
+			c.snapGen = m.Gen
+			if !c.haveGen || newerGen(m.Gen, c.maxGen) {
+				c.maxGen = m.Gen
+			}
+			c.haveGen = true
 		}
 		c.code, c.id, c.token, c.keepaliveS, c.inRoom = m.Code, m.MemberID, m.Token, m.KeepaliveS, true
 		c.mu.Unlock()
@@ -447,4 +443,60 @@ func localStr(l proto.Local) string {
 		return "none"
 	}
 	return addrOf(l.IP, l.Port).String()
+}
+
+// onPeer applies one membership change. A "gone" is final. A join that is
+// not newer than the last full list is already reflected in it (the member
+// is there, or has since left), so it is ignored.
+func (c *console) onPeer(m *proto.Peer) {
+	c.mu.Lock()
+	if !c.haveGen || newerGen(m.Gen, c.maxGen) {
+		c.maxGen = m.Gen
+	}
+	stale := c.haveGen && m.Entry.Flags&proto.PeerGone == 0 && !newerGen(m.Gen, c.snapGen)
+	c.mu.Unlock()
+	if !stale {
+		c.updateEntry(m.Entry)
+	}
+}
+
+// onRoom applies a full member list. One older than the last full list is
+// ignored. One older than something else seen (a Peer change) still adds
+// who it lists but does not remove anyone, since it may predate that change.
+func (c *console) onRoom(m *proto.Room) {
+	c.mu.Lock()
+	if c.haveGen && newerGen(c.snapGen, m.Gen) {
+		c.mu.Unlock()
+		return
+	}
+	complete := !c.haveGen || !newerGen(c.maxGen, m.Gen)
+	c.snapGen = m.Gen
+	if !c.haveGen || newerGen(m.Gen, c.maxGen) {
+		c.maxGen = m.Gen
+	}
+	c.haveGen = true
+	c.mu.Unlock()
+	present := map[uint8]bool{}
+	for _, e := range m.Peers {
+		present[e.ID] = true
+		c.updateEntry(e)
+	}
+	if !complete {
+		return
+	}
+	c.mu.Lock()
+	var missing []uint8
+	for id := range c.peers {
+		if !present[id] {
+			missing = append(missing, id)
+		}
+	}
+	for _, id := range missing {
+		// Inferred from absence only: no tombstone.
+		delete(c.peers, id)
+	}
+	c.mu.Unlock()
+	for _, id := range missing {
+		c.logf("%s: member %d is not in the room any more", c.name, id)
+	}
 }

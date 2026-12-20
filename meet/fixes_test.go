@@ -4,6 +4,7 @@ package meet
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,10 +143,12 @@ func TestCreateRetransmitKeepsRoom(t *testing.T) {
 	if len(r.Peers) != 1 {
 		t.Fatalf("joiner was dropped: %+v", r)
 	}
-	// Different settings from the same host do start over.
+	// With a guest in it, a Create with other settings is refused, not a replacement.
+	wantErr(t, e.create("1.1.1.1:1000", proto.ModeNetplay, 8, 4), proto.ErrHostingGuests)
+	e.send("1.1.1.1:1000", &proto.Leave{Code: c.Code, Token: c.Token})
 	d := mustCreated(t, e.create("1.1.1.1:1000", proto.ModeNetplay, 8, 4))
 	if d.Code == c.Code || e.c.RoomCount() != 1 {
-		t.Fatalf("changed Create kept the old room")
+		t.Fatalf("a Create after Leave did not make a new room")
 	}
 }
 
@@ -296,7 +299,8 @@ func TestCreateRefusalKeepsCurrentSeat(t *testing.T) {
 	if m := e.only(e.send("2.2.2.2:1", &proto.Keepalive{Code: a.Code, Token: tok, MemberID: 1}), "2.2.2.2:1"); m.Kind() != proto.KindRoom {
 		t.Fatalf("lost its seat: %+v", m)
 	}
-	// A host asking for a different room swaps: its old room closes, a slot frees, the new one opens.
+	// A host alone in its room asking for a different one swaps: the old room closes, a slot frees, the new one opens.
+	e.send("2.2.2.2:1", &proto.Leave{Code: a.Code, Token: tok, MemberID: 1})
 	d := mustCreated(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 5))
 	if d.Code == a.Code || e.c.RoomCount() != 1 {
 		t.Fatalf("host swap failed: rooms=%d", e.c.RoomCount())
@@ -375,5 +379,137 @@ func TestTimeoutsOnTheWire(t *testing.T) {
 	}
 	if (Config{MaxMembers: 9}).Validate() == nil || (Config{MaxMembers: 1}).Validate() == nil {
 		t.Error("bad max members accepted")
+	}
+}
+
+// A: a Create or Join delayed on the network (its cookie still valid) must
+// not be able to replace a newer room and drop its guests.
+func TestDelayedCreateOrJoinCannotDropGuests(t *testing.T) {
+	e := newEnv(t, Config{CreateBurst: 100, JoinBurst: 100, MaxRoomsPerIP: 100})
+	old := mustCreated(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 4)) // room 1
+	e.send("1.1.1.1:1000", &proto.Leave{Code: old.Code, Token: old.Token})
+	// The Create for room 1 is delayed: capture its bytes with a still-valid cookie.
+	ck := e.cookieFor("1.1.1.1:1000", proto.KindCreate)
+	stale := &proto.Create{Cookie: ck, Mode: proto.ModeLAN, Game: game, MaxPlayers: 4, PackHash: 0}
+	room2 := mustCreated(t, e.create("1.1.1.1:1000", proto.ModeNetplay, 5, 4)) // room 2, other settings
+	_, jm := e.joinMsg("2.2.2.2:1", proto.Join{Code: room2.Code, Mode: proto.ModeNetplay, Game: game, PackHash: 5})
+	guest := jm.(*proto.Joined)
+	// Now the stale Create arrives.
+	wantErr(t, e.only(e.send("1.1.1.1:1000", stale), "1.1.1.1:1000"), proto.ErrHostingGuests)
+	// And a stale Join for another room, from the same host console.
+	other := mustCreated(t, e.create("3.3.3.3:1", proto.ModeLAN, 0, 4))
+	_, m := e.joinMsg("1.1.1.1:1000", proto.Join{Code: other.Code, Mode: proto.ModeLAN, Game: game})
+	wantErr(t, m, proto.ErrHostingGuests)
+	// Room 2 and its guest are intact.
+	if e.c.RoomCount() != 2 {
+		t.Fatalf("%d rooms", e.c.RoomCount())
+	}
+	if m := e.only(e.send("2.2.2.2:1", &proto.Keepalive{Code: room2.Code, Token: guest.Token, MemberID: guest.MemberID}), "2.2.2.2:1"); m.Kind() != proto.KindRoom {
+		t.Fatalf("guest lost its room: %+v", m)
+	}
+}
+
+// B: a member's local address goes only to recipients behind the same public
+// address. Inspect the encoded bytes, not the structs.
+func TestLocalAddressOnlyReachesSameNetwork(t *testing.T) {
+	e := newEnv(t, Config{CreateBurst: 100, JoinBurst: 100, MaxPerIPPerRoom: 4})
+	lanA := proto.Local{IP: [4]byte{192, 168, 77, 10}, Port: 53780}
+	lanC := proto.Local{IP: [4]byte{192, 168, 88, 20}, Port: 40123}
+	a := mustCreated(t, e.createL("1.1.1.1:1000", proto.ModeLAN, 0, 6, lanA))                         // host
+	outsB, _ := e.joinMsg("2.2.2.2:2000", proto.Join{Code: a.Code, Mode: 1, Game: game})              // other network
+	outsC, _ := e.joinMsg("1.1.1.1:3000", proto.Join{Code: a.Code, Mode: 1, Game: game, Local: lanC}) // same network as A
+	pat := func(l proto.Local) []byte { return append(l.IP[:], byte(l.Port>>8), byte(l.Port)) }
+	has := func(b, sub []byte) bool { return strings.Contains(string(b), string(sub)) }
+	var bJoined, cJoined, aPeerOfC, bPeerOfC []byte
+	for _, o := range outsB {
+		if o.To == ap("2.2.2.2:2000") {
+			bJoined = o.Data
+		}
+	}
+	for _, o := range outsC {
+		switch o.To {
+		case ap("1.1.1.1:3000"):
+			cJoined = o.Data
+		case ap("1.1.1.1:1000"):
+			aPeerOfC = o.Data
+		case ap("2.2.2.2:2000"):
+			bPeerOfC = o.Data
+		}
+	}
+	if has(bJoined, pat(lanA)) || has(bPeerOfC, pat(lanC)) {
+		t.Fatal("a local address went to a console on another network")
+	}
+	if !has(cJoined, pat(lanA)) || !has(aPeerOfC, pat(lanC)) {
+		t.Fatal("same-network consoles did not get each other's local address")
+	}
+	// Room replies too.
+	jb := e.only(outsB, "2.2.2.2:2000").(*proto.Joined)
+	rb := e.send("2.2.2.2:2000", &proto.Keepalive{Code: a.Code, Token: jb.Token, MemberID: jb.MemberID})
+	if has(rb[0].Data, pat(lanA)) || has(rb[0].Data, pat(lanC)) {
+		t.Fatal("Room reply leaked a local address")
+	}
+	ra := e.send("1.1.1.1:1000", &proto.Keepalive{Code: a.Code, Token: a.Token})
+	if !has(ra[0].Data, pat(lanC)) {
+		t.Fatal("same-network host lost the local address in Room")
+	}
+}
+
+// The encoder itself never writes a local address without the same-NAT flag,
+// and the decoder refuses one.
+func TestEncoderMasksLocalWithoutFlag(t *testing.T) {
+	e := proto.PeerEntry{ID: 1, PubIP: [4]byte{1, 2, 3, 4}, PubPort: 5, Local: proto.Local{IP: [4]byte{10, 9, 8, 7}, Port: 99}}
+	b := proto.Encode(&proto.Peer{Code: zzCode, Entry: e})
+	if strings.Contains(string(b), string([]byte{10, 9, 8, 7})) {
+		t.Fatal("encoder wrote a local address with no flag")
+	}
+}
+
+// D: both members of a pair get the same secret; every other pair gets another.
+func TestPairSecrets(t *testing.T) {
+	e := newEnv(t, Config{CreateBurst: 100, JoinBurst: 100, MaxPerIPPerRoom: 8})
+	h := mustCreated(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 4))
+	_, m1 := e.joinMsg("2.2.2.2:1", proto.Join{Code: h.Code, Mode: 1, Game: game})
+	_, m2 := e.joinMsg("3.3.3.3:1", proto.Join{Code: h.Code, Mode: 1, Game: game})
+	j1, j2 := m1.(*proto.Joined), m2.(*proto.Joined)
+	room := func(from string, tok proto.Token, id uint8) *proto.Room {
+		return e.only(e.send(from, &proto.Keepalive{Code: h.Code, Token: tok, MemberID: id}), from).(*proto.Room)
+	}
+	pair := func(r *proto.Room, id uint8) [8]byte {
+		for _, p := range r.Peers {
+			if p.ID == id {
+				return p.Pair
+			}
+		}
+		t.Fatalf("member %d not listed", id)
+		return [8]byte{}
+	}
+	rh, r1, r2 := room("1.1.1.1:1000", h.Token, 0), room("2.2.2.2:1", j1.Token, j1.MemberID), room("3.3.3.3:1", j2.Token, j2.MemberID)
+	h1, h2, p12 := pair(rh, j1.MemberID), pair(rh, j2.MemberID), pair(r1, j2.MemberID)
+	if h1 != pair(r1, 0) || h2 != pair(r2, 0) || p12 != pair(r2, j1.MemberID) {
+		t.Fatal("the two members of a pair do not share a secret")
+	}
+	zero := [8]byte{}
+	if h1 == zero || h1 == h2 || h1 == p12 || h2 == p12 {
+		t.Fatal("pair secrets are empty or repeated")
+	}
+}
+
+// C: the roster generation moves forward with every join and leave.
+func TestRosterGenerationAdvances(t *testing.T) {
+	e := newEnv(t, Config{CreateBurst: 100, JoinBurst: 100})
+	h := mustCreated(t, e.create("1.1.1.1:1000", proto.ModeLAN, 0, 4))
+	outs, m := e.joinMsg("2.2.2.2:1", proto.Join{Code: h.Code, Mode: 1, Game: game})
+	j := m.(*proto.Joined)
+	p := e.only(outs, "1.1.1.1:1000").(*proto.Peer)
+	if j.Gen != 1 || p.Gen != 1 {
+		t.Fatalf("join: gen %d / %d", j.Gen, p.Gen)
+	}
+	outs = e.send("2.2.2.2:1", &proto.Leave{Code: h.Code, Token: j.Token, MemberID: j.MemberID})
+	if g := e.only(outs, "1.1.1.1:1000").(*proto.Peer).Gen; g != 2 {
+		t.Fatalf("leave: gen %d", g)
+	}
+	r := e.only(e.send("1.1.1.1:1000", &proto.Keepalive{Code: h.Code, Token: h.Token}), "1.1.1.1:1000").(*proto.Room)
+	if r.Gen != 2 {
+		t.Fatalf("room gen %d", r.Gen)
 	}
 }

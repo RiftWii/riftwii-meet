@@ -62,6 +62,7 @@ const (
 	ErrAddressRooms     = 9  // this address already hosts its share of rooms
 	ErrServerBusy       = 10 // the server's room limit is reached
 	ErrAddressMembers   = 11 // this address already has its share of seats in the room
+	ErrHostingGuests    = 12 // this console hosts a room that has guests: Leave it first
 )
 
 // Closed reasons.
@@ -93,7 +94,7 @@ const (
 	CookieLen = 16
 	TokenLen  = 16
 	GameIDLen = 6
-	PeerLen   = 14
+	PeerLen   = 22
 	MaxPeers  = 7
 	// CodeAlphabet has no 0, 1, I or O; 32 symbols, so 8 give 40 bits.
 	CodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -118,7 +119,8 @@ type PeerEntry struct {
 	Flags   uint8
 	PubIP   [4]byte
 	PubPort uint16
-	Local   Local
+	Local   Local   // zero unless PeerSameNAT is set
+	Pair    [8]byte // secret of this pair of members (zero in a gone entry): Punch carries it
 }
 
 // Message is any decoded packet.
@@ -162,11 +164,13 @@ type Joined struct {
 	KeepaliveS uint16
 	PubIP      [4]byte
 	PubPort    uint16
+	Gen        uint16 // roster generation the list is as of
 	Peers      []PeerEntry
 }
 type Error struct{ ForKind, Code uint8 }
 type Peer struct {
 	Code  Code
+	Gen   uint16 // roster generation after this change
 	Entry PeerEntry
 }
 type Keepalive struct {
@@ -176,6 +180,7 @@ type Keepalive struct {
 }
 type Room struct {
 	Code  Code
+	Gen   uint16 // roster generation the list is as of
 	Peers []PeerEntry
 }
 type Leave struct {
@@ -193,7 +198,8 @@ type Closed struct {
 type Punch struct {
 	Code     Code
 	MemberID uint8
-	Flags    uint8 // bit 0: this is the reply
+	Flags    uint8   // bit 0: this is the reply
+	Token    [8]byte // the Pair secret from the peer entry
 	Nonce    [8]byte
 }
 
@@ -289,7 +295,10 @@ func appendPeer(b []byte, p PeerEntry) []byte {
 	b = append(b, p.ID, p.Flags)
 	b = append(b, p.PubIP[:]...)
 	b = put16(b, p.PubPort)
-	return appendLocal(b, p.Local)
+	if p.Flags&PeerSameNAT == 0 { // a local address goes only to a recipient behind the same public address
+		return append(appendLocal(b, Local{}), p.Pair[:]...)
+	}
+	return append(appendLocal(b, p.Local), p.Pair[:]...)
 }
 
 // Encode builds a datagram. It returns nil for a message that cannot be
@@ -334,6 +343,7 @@ func Encode(m Message) []byte {
 		p = put16(p, m.KeepaliveS)
 		p = append(p, m.PubIP[:]...)
 		p = put16(p, m.PubPort)
+		p = put16(p, m.Gen)
 		p = append(p, byte(len(m.Peers)))
 		for _, e := range m.Peers {
 			p = appendPeer(p, e)
@@ -342,6 +352,7 @@ func Encode(m Message) []byte {
 		p = append(p, m.ForKind, m.Code)
 	case *Peer:
 		p = append(p, m.Code[:]...)
+		p = put16(p, m.Gen)
 		p = appendPeer(p, m.Entry)
 	case *Keepalive:
 		p = append(p, m.Code[:]...)
@@ -352,6 +363,7 @@ func Encode(m Message) []byte {
 			return nil
 		}
 		p = append(p, m.Code[:]...)
+		p = put16(p, m.Gen)
 		p = append(p, byte(len(m.Peers)))
 		for _, e := range m.Peers {
 			p = appendPeer(p, e)
@@ -366,6 +378,7 @@ func Encode(m Message) []byte {
 	case *Punch:
 		p = append(p, m.Code[:]...)
 		p = append(p, m.MemberID, m.Flags)
+		p = append(p, m.Token[:]...)
 		p = append(p, m.Nonce[:]...)
 	default:
 		return nil
@@ -404,6 +417,10 @@ func (r *reader) peer() (p PeerEntry) {
 	copy(p.PubIP[:], r.take(4))
 	p.PubPort = r.u16()
 	p.Local = r.local()
+	copy(p.Pair[:], r.take(8))
+	if p.Flags&PeerSameNAT == 0 && p.Local != (Local{}) {
+		r.err = ErrField
+	}
 	return
 }
 
@@ -486,6 +503,7 @@ func Decode(b []byte) (Message, error) {
 		v.KeepaliveS = r.u16()
 		copy(v.PubIP[:], r.take(4))
 		v.PubPort = r.u16()
+		v.Gen = r.u16()
 		n := int(r.u8())
 		if r.err == nil && n > MaxPeers {
 			return nil, ErrField
@@ -505,6 +523,7 @@ func Decode(b []byte) (Message, error) {
 	case KindPeer:
 		v := &Peer{}
 		copy(v.Code[:], r.take(CodeLen))
+		v.Gen = r.u16()
 		v.Entry = r.peer()
 		if r.err == nil && !ValidCode(v.Code) {
 			return nil, ErrField
@@ -531,6 +550,7 @@ func Decode(b []byte) (Message, error) {
 	case KindRoom:
 		v := &Room{}
 		copy(v.Code[:], r.take(CodeLen))
+		v.Gen = r.u16()
 		n := int(r.u8())
 		if r.err == nil && n > MaxPeers {
 			return nil, ErrField
@@ -555,6 +575,7 @@ func Decode(b []byte) (Message, error) {
 		copy(v.Code[:], r.take(CodeLen))
 		v.MemberID = r.u8()
 		v.Flags = r.u8()
+		copy(v.Token[:], r.take(8))
 		copy(v.Nonce[:], r.take(8))
 		if r.err == nil && !ValidCode(v.Code) {
 			return nil, ErrField

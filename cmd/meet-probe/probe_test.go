@@ -237,3 +237,71 @@ func TestInferredAbsenceCanBeUndoneByANewerSnapshot(t *testing.T) {
 		t.Fatal("member 2 was lost for good on an inference")
 	}
 }
+
+func testConsole(t *testing.T) (*console, proto.Code) {
+	c, err := newConsole("t", "127.0.0.1:9", func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.close)
+	code := proto.Code{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'}
+	c.mu.Lock()
+	c.code, c.inRoom, c.haveGen = code, true, true
+	c.mu.Unlock()
+	return c, code
+}
+
+// C: roster generations keep an old list from undoing a newer change, and
+// a late join from undoing a later list.
+func TestRosterGenerationOrder(t *testing.T) {
+	c, code := testConsole(t)
+	a := proto.PeerEntry{ID: 1, PubIP: [4]byte{127, 0, 0, 1}, PubPort: 40001}
+	b := proto.PeerEntry{ID: 2, PubIP: [4]byte{127, 0, 0, 1}, PubPort: 40002}
+	has := func(id uint8) bool { c.mu.Lock(); defer c.mu.Unlock(); return c.peers[id] != nil }
+
+	// Peer(join b, gen 2) first, then an OLDER Room (gen 1, only a): b must stay.
+	c.fromServer(&proto.Room{Code: code, Gen: 1, Peers: []proto.PeerEntry{a}})
+	c.fromServer(&proto.Peer{Code: code, Gen: 2, Entry: b})
+	c.fromServer(&proto.Room{Code: code, Gen: 1, Peers: []proto.PeerEntry{a}})
+	if !has(1) || !has(2) {
+		t.Fatalf("an older Room removed a member a newer Peer introduced")
+	}
+	// A Room newer than the Peer that lists only a means b left: b goes.
+	c.fromServer(&proto.Room{Code: code, Gen: 3, Peers: []proto.PeerEntry{a}})
+	if !has(1) || has(2) {
+		t.Fatal("a newer Room did not remove the departed member")
+	}
+	// The Peer(join b, gen 2) arrives again, late: it is older than the Room, ignored.
+	c.fromServer(&proto.Peer{Code: code, Gen: 2, Entry: b})
+	if has(2) {
+		t.Fatal("a late join resurrected a member a newer Room had dropped")
+	}
+	// An older Room is ignored altogether.
+	c.fromServer(&proto.Room{Code: code, Gen: 2, Peers: []proto.PeerEntry{a, b}})
+	if has(2) {
+		t.Fatal("an older Room was applied")
+	}
+	// Wrap-around: generation 0 is after 65535.
+	if !newerGen(0, 65535) || newerGen(65535, 0) {
+		t.Fatal("generation order does not wrap")
+	}
+}
+
+// D: a Punch must carry the pair secret from the server.
+func TestPunchNeedsThePairSecret(t *testing.T) {
+	c, code := testConsole(t)
+	secret := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	e := proto.PeerEntry{ID: 1, PubIP: [4]byte{127, 0, 0, 1}, PubPort: 40001, Pair: secret}
+	c.fromServer(&proto.Room{Code: code, Gen: 1, Peers: []proto.PeerEntry{e}})
+	from := addrOf(e.PubIP, e.PubPort)
+	direct := func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.peers[1].direct }
+	c.onPunch(from, &proto.Punch{Code: code, MemberID: 1, Flags: 1}) // no secret
+	c.onPunch(from, &proto.Punch{Code: code, MemberID: 1, Flags: 1, Token: [8]byte{9}})
+	if direct() {
+		t.Fatal("a Punch without the pair secret was accepted")
+	}
+	c.onPunch(from, &proto.Punch{Code: code, MemberID: 1, Flags: 1, Token: secret})
+	if !direct() {
+		t.Fatal("a Punch with the pair secret was refused")
+	}
+}
