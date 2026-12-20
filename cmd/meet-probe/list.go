@@ -163,17 +163,33 @@ func listChecks(r *runner, server, httpURL string, _ []*console, out io.Writer) 
 	}
 	r.check("the list contains no address and no unexpected field", leaks == "" && extra == "", "address-like %q, extra field %q", leaks, extra)
 
-	_, other, _, _ := fetchRooms(httpURL, "GALE01")
-	_, mine, _, _ := fetchRooms(httpURL, "GM4E01")
+	// The game filter: every room returned has the game asked for, the
+	// other game's list leaves our room out, and ours lists it. Another
+	// public room of either game on the server does not matter.
+	_, other, _, errO := fetchRooms(httpURL, "GALE01")
+	_, mine, _, errM := fetchRooms(httpURL, "GM4E01")
+	filterOK := errO == nil && errM == nil
 	hasMine := false
+	for _, rm := range other {
+		if rm.Game != "GALE01" || rm.Code == pubCode {
+			filterOK = false
+		}
+	}
 	for _, rm := range mine {
+		if rm.Game != "GM4E01" {
+			filterOK = false
+		}
 		hasMine = hasMine || rm.Code == pubCode
 	}
-	r.check("the game filter works", len(other) == 0 && hasMine, "other game: %d rooms; own game lists the room: %v", len(other), hasMine)
+	r.check("the game filter works", filterOK && hasMine, "errors %v / %v; own game lists the room: %v", errO, errM, hasMine)
 
 	P.leave()
+	var goneErr error
 	gone := waitFor(12*time.Second, func() bool {
-		_, rooms, _, _ = fetchRooms(httpURL, "")
+		_, rooms, _, goneErr = fetchRooms(httpURL, "")
+		if goneErr != nil {
+			return false // a failed fetch proves nothing
+		}
 		for _, rm := range rooms {
 			if rm.Code == pubCode {
 				return false
@@ -181,7 +197,7 @@ func listChecks(r *runner, server, httpURL string, _ []*console, out io.Writer) 
 		}
 		return true
 	})
-	r.check("a room disappears once closed", gone, "")
+	r.check("a room disappears once closed", gone, "last fetch error: %v", goneErr)
 	Q.leave()
 }
 

@@ -87,9 +87,10 @@ location /meet/ {
 }
 ```
 
-With either, the list is then at `https://HOST/meet/v1/rooms`. Check it
-with `curl -s https://HOST/meet/v1/rooms`. The UDP port still needs to be
-open as before; the HTTP port 8781 must not be.
+With the subdomain example the list is at `https://meet.example.org/v1/rooms`;
+with the two path examples it is at `https://HOST/meet/v1/rooms`. Check it
+with `curl -s` on that URL. The UDP port still needs to be open as before;
+the HTTP port 8781 must not be.
 
 ## Running beside another server on the same machine
 

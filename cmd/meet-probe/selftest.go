@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -101,7 +102,7 @@ func runSelftest(server, httpURL string, out io.Writer) bool {
 	detail := ""
 	for _, c := range []*console{G1, G2} {
 		e, found := hostEntry(c)
-		if !found || e.Flags&proto.PeerHost == 0 || e.PubPort != H.localPort() {
+		if !found || e.Flags&proto.PeerHost == 0 || e.PubIP != cr.PubIP || e.PubPort != cr.PubPort { // as the server saw the host: a NAT may rewrite the port
 			ok, detail = false, c.name+" has no correct host entry"
 		}
 	}
@@ -115,11 +116,13 @@ func runSelftest(server, httpURL string, out io.Writer) bool {
 		}
 	}
 	for _, p := range []struct {
-		c  *console
-		id uint8
-		to *console
-	}{{H, j1.MemberID, G1}, {H, j2.MemberID, G2}, {G1, j2.MemberID, G2}, {G2, j1.MemberID, G1}} {
-		if e, found := p.c.peerEntry(p.id); !found || e.PubPort != p.to.localPort() {
+		c    *console
+		id   uint8
+		ip   [4]byte
+		port uint16
+	}{{H, j1.MemberID, j1.PubIP, j1.PubPort}, {H, j2.MemberID, j2.PubIP, j2.PubPort},
+		{G1, j2.MemberID, j2.PubIP, j2.PubPort}, {G2, j1.MemberID, j1.PubIP, j1.PubPort}} {
+		if e, found := p.c.peerEntry(p.id); !found || e.PubIP != p.ip || e.PubPort != p.port {
 			ok, detail = false, fmt.Sprintf("%s has a wrong address for member %d", p.c.name, p.id)
 		}
 	}
@@ -220,27 +223,48 @@ func amplificationOK(server string, r *runner) bool {
 		proto.Encode(&proto.Create{Cookie: proto.Cookie{1, 2, 3}, Mode: 1, Game: gGame, MaxPlayers: 4}), // bad cookie
 	}
 	buf := make([]byte, 2048)
+	isTimeout := func(err error) bool {
+		var ne net.Error
+		return errors.As(err, &ne) && ne.Timeout()
+	}
 	for i, q := range reqs {
-		conn.Write(q)
+		if _, err := conn.Write(q); err != nil {
+			fmt.Fprintf(r.out, "     request %d: write failed: %v\n", i, err)
+			return false
+		}
+		// One absolute deadline per request, so a trickle of datagrams cannot
+		// stretch it; only a timeout is silence, any other error is a failure.
+		conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 		got := 0
 		for {
-			conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 			n, err := conn.Read(buf)
 			if err != nil {
+				if !isTimeout(err) {
+					fmt.Fprintf(r.out, "     request %d: read failed: %v\n", i, err)
+					return false
+				}
 				break
 			}
 			got += n
-		}
-		if got > len(q) {
-			fmt.Fprintf(r.out, "     request %d: sent %d bytes, got %d back\n", i, len(q), got)
-			return false
+			if got > len(q) {
+				fmt.Fprintf(r.out, "     request %d: sent %d bytes, got %d or more back\n", i, len(q), got)
+				return false
+			}
 		}
 	}
 	// A runt (under 24 bytes) must get no answer at all.
-	conn.Write(proto.Encode(&proto.Challenge{})[:20])
+	if _, err := conn.Write(proto.Encode(&proto.Challenge{})[:20]); err != nil {
+		fmt.Fprintf(r.out, "     runt: write failed: %v\n", err)
+		return false
+	}
 	conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	if n, err := conn.Read(buf); err == nil {
+	n, err := conn.Read(buf)
+	if err == nil {
 		fmt.Fprintf(r.out, "     a 20-byte datagram got %d bytes back\n", n)
+		return false
+	}
+	if !isTimeout(err) {
+		fmt.Fprintf(r.out, "     runt: read failed: %v\n", err)
 		return false
 	}
 	return true

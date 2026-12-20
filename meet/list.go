@@ -69,6 +69,9 @@ func (c *Core) Snapshot() *Snapshot {
 		}
 		t.RoomsPublic++
 		t.PlayersPublic += n
+		if r.nextID > 255 {
+			continue // every member id is used: nobody can join, so it is not offered
+		}
 		mode := "lan"
 		if r.mode == proto.ModeNetplay {
 			mode = "netplay"

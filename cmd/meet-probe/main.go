@@ -114,6 +114,14 @@ func runRoom(role string, args []string) int {
 		}
 		hash = uint32(v)
 	}
+	if *rev > 255 {
+		fmt.Fprintln(os.Stderr, "-rev must be 0 to 255")
+		return 2
+	}
+	if role == "host" && (*max < 2 || *max > 8) {
+		fmt.Fprintln(os.Stderr, "-max must be 2 to 8")
+		return 2
+	}
 	if *noLocal && *local != "" {
 		fmt.Fprintln(os.Stderr, "-local and -no-local together make no sense")
 		return 2

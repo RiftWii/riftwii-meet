@@ -152,7 +152,12 @@ func (c *console) fromServer(m proto.Message) {
 			}
 			c.mu.Unlock()
 			for _, id := range missing {
-				c.updateEntry(proto.PeerEntry{ID: id, Flags: proto.PeerGone})
+				// Inferred from absence only: no tombstone, since an older
+				// snapshot could arrive late and a member may be in it again.
+				c.mu.Lock()
+				delete(c.peers, id)
+				c.mu.Unlock()
+				c.logf("%s: member %d is not in the room any more", c.name, id)
 			}
 		}
 	case *proto.Closed:
@@ -201,6 +206,13 @@ func (c *console) updateEntry(e proto.PeerEntry) {
 		c.gone[e.ID] = true
 		c.mu.Unlock()
 		c.logf("%s: member %d is gone", c.name, e.ID)
+		return
+	}
+	if c.gone[e.ID] {
+		// An authoritative PeerGone was seen. Ids are never reused in a
+		// room, so this is a late or reordered message about a member
+		// who has left: ignore it.
+		c.mu.Unlock()
 		return
 	}
 	if p := c.peers[e.ID]; p != nil {

@@ -189,3 +189,17 @@ func TestRetriedCreateMustMatchPublicFlag(t *testing.T) {
 		t.Fatalf("%+v", s.Totals)
 	}
 }
+
+func TestSpentRoomIsNotListed(t *testing.T) {
+	e := newEnv(t, Config{CreateBurst: 100, MaxRoomsPerIP: 100})
+	a := mustCreated(t, e.createPub("1.1.1.1:1", proto.ModeLAN, 0, 4, true))
+	b := mustCreated(t, e.createPub("1.1.1.2:1", proto.ModeLAN, 0, 4, true))
+	e.c.rooms[a.Code].nextID = 256 // every member id used
+	s := e.c.Snapshot()
+	if len(s.Rooms) != 1 || s.Rooms[0].Code != proto.FormatCode(b.Code) {
+		t.Fatalf("%+v", s.Rooms)
+	}
+	if s.Totals.RoomsPublic != 2 {
+		t.Fatalf("counts must still include it: %+v", s.Totals)
+	}
+}

@@ -144,8 +144,11 @@ func TestRoomReplyDropsMissingPeers(t *testing.T) {
 	c.fromServer(&proto.Room{Code: code, Peers: []proto.PeerEntry{a}})
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.peers[2] != nil || !c.gone[2] {
+	if c.peers[2] != nil {
 		t.Fatal("member 2 was not dropped")
+	}
+	if c.gone[2] {
+		t.Fatal("absence from a Room reply must not be a tombstone")
 	}
 	c.mu.Unlock()
 	c.onPunch(addrOf(b.PubIP, b.PubPort), &proto.Punch{Code: code, MemberID: 2, Flags: 1})
@@ -185,5 +188,52 @@ func TestSharedPrivateAddressKeepsBothPeers(t *testing.T) {
 	}
 	if c.peers[2].direct {
 		t.Fatal("member 2 marked direct without a Punch naming it")
+	}
+}
+
+func TestLateEntryAfterPeerGoneIsIgnored(t *testing.T) {
+	c, err := newConsole("t", "127.0.0.1:9", func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	code := proto.Code{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'}
+	c.mu.Lock()
+	c.code, c.inRoom = code, true
+	c.mu.Unlock()
+	a := proto.PeerEntry{ID: 1, PubIP: [4]byte{127, 0, 0, 1}, PubPort: 40001}
+	c.fromServer(&proto.Peer{Code: code, Entry: a})
+	gone := a
+	gone.Flags = proto.PeerGone
+	c.fromServer(&proto.Peer{Code: code, Entry: gone})
+	// A delayed Peer push and an old Room snapshot arrive after the departure.
+	c.fromServer(&proto.Peer{Code: code, Entry: a})
+	c.fromServer(&proto.Room{Code: code, Peers: []proto.PeerEntry{a}})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.peers[1] != nil || !c.gone[1] {
+		t.Fatal("a departed member came back")
+	}
+}
+
+func TestInferredAbsenceCanBeUndoneByANewerSnapshot(t *testing.T) {
+	c, err := newConsole("t", "127.0.0.1:9", func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	code := proto.Code{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'}
+	c.mu.Lock()
+	c.code, c.inRoom = code, true
+	c.mu.Unlock()
+	a := proto.PeerEntry{ID: 1, PubIP: [4]byte{127, 0, 0, 1}, PubPort: 40001}
+	b := proto.PeerEntry{ID: 2, PubIP: [4]byte{127, 0, 0, 1}, PubPort: 40002}
+	c.fromServer(&proto.Room{Code: code, Peers: []proto.PeerEntry{a, b}})
+	c.fromServer(&proto.Room{Code: code, Peers: []proto.PeerEntry{a}}) // an older snapshot, late
+	c.fromServer(&proto.Room{Code: code, Peers: []proto.PeerEntry{a, b}})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.peers[2] == nil {
+		t.Fatal("member 2 was lost for good on an inference")
 	}
 }
