@@ -14,7 +14,8 @@ Broadband Adapter, RiftWii issue 794) and netplay (PR 799).
 packet, ever; consoles talk to each other directly. When a router makes a
 direct path impossible, the player uses "Host over the internet" with a
 forwarded port instead. It keeps no accounts and no database; rooms live in
-memory and vanish on restart. It never replies with more bytes than an
+memory and vanish on restart (unless you turn on stats reporting, below, and
+the collector keeps the counts). It never replies with more bytes than an
 unverified address sent it, and it logs no IP addresses at the default level.
 
 The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
@@ -37,6 +38,16 @@ one router can all join), `-member-timeout` (3 s to 65535 s; the server refuses 
 `-fail-budget` and `-fail-interval` (global limit on wrong room codes),
 and the optional public room list: `-http ADDR` (off by default),
 `-http-origin`, `-http-refresh`, `-http-max-rooms`.
+
+Optional stats reporting (off by default): `-report-url` with
+`-report-secret-file` posts counts to a private stats collector every 10 s,
+as JSON to `<url>/v1/meet` with the file's secret as a Bearer token. The
+report holds room and player counts, counters since the server started
+(rooms created, joins, expiries, refusals by error code, rooms per mode and
+game ID) and up to 200 open rooms, private ones included (serial number,
+game, revision, mode, public or private, players, seats, age). It holds no
+room code, address, token, cookie, member id or pack hash. A collector that
+is slow or down does not affect the server.
 
 Default UDP port is 53781 (the Wii's LAN port is 53780). To run it on a
 server, see [deploy/DEPLOY.md](deploy/DEPLOY.md).
