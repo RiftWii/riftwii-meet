@@ -2,7 +2,8 @@
 
 The server is one static binary and needs no database, no config file and
 no secrets (it makes a random key each time it starts, so a restart just
-makes consoles ask again).
+makes consoles ask again). Only the optional stats reporting, below, takes a
+secret.
 
 1. **Build** (on any machine with Go 1.22+):
 
@@ -91,6 +92,37 @@ With the subdomain example the list is at `https://meet.example.org/v1/rooms`;
 with the two path examples it is at `https://HOST/meet/v1/rooms`. Check it
 with `curl -s` on that URL. The UDP port still needs to be open as before;
 the HTTP port 8781 must not be.
+
+## Stats reporting (optional)
+
+The server can send counts to a private stats collector (see README.md for
+what is sent). It is off unless both flags are given. Put the collector's
+Bearer secret (at least 32 bytes) in a file only root can read:
+
+```sh
+sudo install -d -m 0700 /etc/riftwii-meet
+sudo install -m 0600 /dev/null /etc/riftwii-meet/report.secret
+sudoedit /etc/riftwii-meet/report.secret
+```
+
+The service runs as a throwaway user, so hand it the file as a systemd
+credential. `sudo systemctl edit riftwii-meet`, and add (with your
+collector's address):
+
+```ini
+[Service]
+LoadCredential=report-secret:/etc/riftwii-meet/report.secret
+ExecStart=
+ExecStart=/usr/local/bin/riftwii-meet -listen :53781 -report-url https://COLLECTOR -report-secret-file ${CREDENTIALS_DIRECTORY}/report-secret
+```
+
+Keep any other flags you use on that `ExecStart` line, then `sudo systemctl
+restart riftwii-meet`. The secret travels in the request, so the URL
+must be `https`; plain `http://IP:PORT` is accepted only for localhost or a
+loopback or private IP address. The server follows no
+redirects and uses no proxy from the environment. It logs only when
+reports start failing or work again. The unit allows IPv4 only, so the
+collector needs an IPv4 address.
 
 ## Running beside another server on the same machine
 

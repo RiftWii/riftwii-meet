@@ -6,12 +6,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,6 +43,8 @@ func main() {
 	flag.DurationVar(&cfg.FailInterval, "fail-interval", 10*time.Second, "window for -fail-budget")
 	flag.IntVar(&cfg.CreateBurst, "create-burst", 3, "room creates allowed in a burst per address")
 	flag.IntVar(&cfg.JoinBurst, "join-burst", 6, "join attempts allowed in a burst per address")
+	reportURL := flag.String("report-url", "", "send stats to a private collector at this base URL every 10 s (https, or http to a private IP; off by default; needs -report-secret-file)")
+	reportSecret := flag.String("report-secret-file", "", "file holding the collector's Bearer secret (at least 32 bytes, mode 0600)")
 	flag.Parse()
 	if *showVer {
 		fmt.Println("riftwii-meet", version)
@@ -58,6 +62,13 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
 	cfg.Logger = log
 
+	core := meet.New(cfg)
+	reporter, err := newReporter(core, *reportURL, *reportSecret, log)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bad settings:", err)
+		os.Exit(2)
+	}
+
 	addr, err := net.ResolveUDPAddr("udp4", *listen)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bad -listen:", err)
@@ -71,7 +82,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	log.Info("listening", "version", version, "port", conn.LocalAddr().(*net.UDPAddr).Port)
-	core := meet.New(cfg)
 	if *httpAddr != "" {
 		ln, err := net.Listen("tcp", *httpAddr)
 		if err != nil {
@@ -88,10 +98,36 @@ func main() {
 			}
 		}()
 	}
+	var reporting sync.WaitGroup
+	if reporter != nil {
+		log.Info("sending stats", "url", *reportURL)
+		reporting.Add(1)
+		go func() {
+			defer reporting.Done()
+			reporter.Run(ctx) // its own goroutine: a slow collector never delays UDP
+		}()
+	}
 	err = meet.Serve(ctx, conn, core)
 	conn.Close()
+	stop() // ends ctx when Serve stopped by itself
+	reporting.Wait()
 	log.Info("stopped")
 	if err != nil {
 		os.Exit(1)
 	}
+}
+
+// newReporter returns nil when reporting is off (neither flag given).
+func newReporter(core *meet.Core, url, secretFile string, log *slog.Logger) (*meet.Reporter, error) {
+	if url == "" && secretFile == "" {
+		return nil, nil
+	}
+	if url == "" || secretFile == "" {
+		return nil, errors.New("-report-url and -report-secret-file go together")
+	}
+	secret, err := meet.ReadReportSecret(secretFile)
+	if err != nil {
+		return nil, fmt.Errorf("-report-secret-file: %w", err)
+	}
+	return meet.NewReporter(core, url, secret, version, log)
 }

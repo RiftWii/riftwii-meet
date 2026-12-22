@@ -137,6 +137,12 @@ type Core struct {
 	full   bool // log full addresses (debug level only)
 	stats  Stats
 
+	// For Report: cumulative since New, like stats.
+	instance string // random, so a collector can tell a restart from a count
+	started  time.Time
+	refused  map[refusalKey]uint64 // every refused Create and Join
+	games    map[gameKey]uint64    // rooms created, at most maxGameKeys entries plus one "other" per mode
+
 	snapMu     sync.Mutex
 	snap       *Snapshot
 	failStart  time.Time // start of the current failed-join window
@@ -164,6 +170,12 @@ func New(cfg Config) *Core {
 	if _, err := rand.Read(c.secret[:]); err != nil {
 		panic("meet: no randomness: " + err.Error())
 	}
+	var id [8]byte
+	randBytes(id[:])
+	c.instance = hex.EncodeToString(id[:])
+	c.started = cfg.Now()
+	c.refused = map[refusalKey]uint64{}
+	c.games = map[gameKey]uint64{}
 	c.full = cfg.Logger.Enabled(context.Background(), slog.LevelDebug)
 	return c
 }
@@ -425,7 +437,7 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 		(m.Mode == proto.ModeLAN && m.PackHash != 0) ||
 		int(m.MaxPlayers) < 2 || int(m.MaxPlayers) > c.cfg.MaxMembers || !localOK(m.Local) {
 		c.create.allow(ip, now)
-		return errOut(src, proto.KindCreate, proto.ErrBadRequest)
+		return c.refuse(src, proto.KindCreate, proto.ErrBadRequest)
 	}
 	// A retransmitted Create (its reply was lost) from the host of an open
 	// room with the same settings gets the same Created, free of charge.
@@ -441,10 +453,10 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 	// network, still carrying a valid cookie, must not be able to replace a
 	// newer room and drop the guests in it. To start another, Leave first.
 	if oldHost && len(old.members) > 1 {
-		return errOut(src, proto.KindCreate, proto.ErrHostingGuests)
+		return c.refuse(src, proto.KindCreate, proto.ErrHostingGuests)
 	}
 	if !c.create.allow(ip, now) {
-		return errOut(src, proto.KindCreate, proto.ErrRateLimited)
+		return c.refuse(src, proto.KindCreate, proto.ErrRateLimited)
 	}
 	// Every refusal comes before the console leaves its current room. If it
 	// hosts that room, the room is about to close, so it frees a slot.
@@ -454,14 +466,14 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 		rooms--
 	}
 	if hosted >= c.cfg.MaxRoomsPerIP {
-		return errOut(src, proto.KindCreate, proto.ErrAddressRooms)
+		return c.refuse(src, proto.KindCreate, proto.ErrAddressRooms)
 	}
 	if rooms >= c.cfg.MaxRooms {
-		return errOut(src, proto.KindCreate, proto.ErrServerBusy)
+		return c.refuse(src, proto.KindCreate, proto.ErrServerBusy)
 	}
 	code, ok := c.newCode()
 	if !ok {
-		return errOut(src, proto.KindCreate, proto.ErrServerBusy)
+		return c.refuse(src, proto.KindCreate, proto.ErrServerBusy)
 	}
 	outs := c.removeAddr(src) // a console is in one room at a time
 	c.serial++
@@ -473,6 +485,7 @@ func (c *Core) doCreate(src netip.AddrPort, m *proto.Create, now time.Time) []Ou
 	c.byAddr[src] = r
 	c.hosted[ip]++
 	c.stats.Created++
+	c.countGame(m.Mode, string(m.Game[:]))
 	c.cfg.Logger.Info("room created", "room", r.serial, "mode", m.Mode, "game", string(m.Game[:]),
 		"max", r.max, "public", r.public, "host", c.tag(src))
 	return append(outs, Out{src, c.created(r, m)})
@@ -513,7 +526,7 @@ func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 		}
 	}
 	if !c.join.allow(ip, now) {
-		return errOut(src, proto.KindJoin, proto.ErrRateLimited)
+		return c.refuse(src, proto.KindJoin, proto.ErrRateLimited)
 	}
 	// Past the global budget of failed joins nobody may try for a moment:
 	// the guard against guessing codes from many addresses at once.
@@ -525,7 +538,7 @@ func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 			c.failLogged = true
 			c.cfg.Logger.Warn("too many failed joins, refusing joins briefly", "budget", c.cfg.FailBudget)
 		}
-		return errOut(src, proto.KindJoin, proto.ErrServerBusy)
+		return c.refuse(src, proto.KindJoin, proto.ErrServerBusy)
 	}
 	// fail refuses a join. guess is true for refusals a code-guesser earns
 	// (no such room, mismatches); a full room or a seat limit is not one.
@@ -536,7 +549,7 @@ func (c *Core) doJoin(src netip.AddrPort, m *proto.Join, now time.Time) []Out {
 		}
 		c.stats.Refused++
 		c.cfg.Logger.Info("join refused", "reason", code, "from", c.tag(src))
-		return errOut(src, proto.KindJoin, code)
+		return c.refuse(src, proto.KindJoin, code)
 	}
 	if !localOK(m.Local) {
 		return fail(proto.ErrBadRequest, true)
