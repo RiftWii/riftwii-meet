@@ -205,13 +205,31 @@ type Reporter struct {
 	down    bool
 }
 
-// NewReporter checks the URL (http or https, a host, no user name) and the
-// secret.
+// plainOK reports whether plain http may carry the secret to host: only to
+// localhost or a loopback or private IP address. A name could resolve to
+// anywhere, so it needs https.
+func plainOK(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
+// NewReporter checks the URL (https, or http to a private address; a host,
+// no user name) and the secret.
 func NewReporter(core *Core, rawURL string, secret []byte, version string, log *slog.Logger) (*Reporter, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		// The URL itself is left out: it may hold a password.
 		return nil, errors.New("report URL must be http://host or https://host, with no user name")
+	}
+	if u.Scheme == "http" && !plainOK(u.Hostname()) {
+		return nil, errors.New("report URL must be https: plain http is only for localhost or a loopback or private IP address")
 	}
 	if len(secret) < minSecretLen {
 		return nil, fmt.Errorf("report secret must be at least %d bytes", minSecretLen)

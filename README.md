@@ -46,7 +46,8 @@ report holds room and player counts, counters since the server started
 (rooms created, joins, expiries, refusals by error code, rooms per mode and
 game ID) and up to 200 open rooms, private ones included (serial number,
 game, revision, mode, public or private, players, seats, age). It holds no
-room code, address, token, cookie, member id or pack hash. A collector that
+room code, address, token, cookie, member id or pack hash. The URL must be
+`https`, or `http` to localhost or a loopback or private IP address. A collector that
 is slow or down does not affect the server.
 
 Default UDP port is 53781 (the Wii's LAN port is 53780). To run it on a

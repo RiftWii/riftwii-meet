@@ -49,6 +49,8 @@ func TestReportFlags(t *testing.T) {
 		"other scheme":   {"ftp://127.0.0.1", good},
 		"no scheme":      {"127.0.0.1:1", good},
 		"no host":        {"http://:80", good},
+		"http, public":   {"http://203.0.113.7:8098", good},
+		"http, a name":   {"http://collector.example", good},
 		"user name":      {"http://user:pw@127.0.0.1", good},
 	}
 	for name, a := range bad {
@@ -57,6 +59,13 @@ func TestReportFlags(t *testing.T) {
 			t.Errorf("%s: started", name)
 		} else if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "pw@") {
 			t.Errorf("%s: secret in the error: %v", name, err)
+		}
+	}
+
+	// Plain http is fine on the machine itself or a private network.
+	for _, u := range []string{"http://localhost:1", "http://[::1]:1", "http://10.1.2.3:1", "http://172.18.0.1:1", "http://192.168.1.2:1"} {
+		if _, err := newReporter(core, u, good, log); err != nil {
+			t.Errorf("%s: %v", u, err)
 		}
 	}
 

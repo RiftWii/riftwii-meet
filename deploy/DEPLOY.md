@@ -113,12 +113,13 @@ collector's address):
 [Service]
 LoadCredential=report-secret:/etc/riftwii-meet/report.secret
 ExecStart=
-ExecStart=/usr/local/bin/riftwii-meet -listen :53781 -report-url http://COLLECTOR:PORT -report-secret-file ${CREDENTIALS_DIRECTORY}/report-secret
+ExecStart=/usr/local/bin/riftwii-meet -listen :53781 -report-url https://COLLECTOR -report-secret-file ${CREDENTIALS_DIRECTORY}/report-secret
 ```
 
 Keep any other flags you use on that `ExecStart` line, then `sudo systemctl
-restart riftwii-meet`. The secret travels in the request, so use an `https`
-URL unless the path to the collector is private. The server follows no
+restart riftwii-meet`. The secret travels in the request, so the URL
+must be `https`; plain `http://IP:PORT` is accepted only for localhost or a
+loopback or private IP address. The server follows no
 redirects and uses no proxy from the environment. It logs only when
 reports start failing or work again. The unit allows IPv4 only, so the
 collector needs an IPv4 address.

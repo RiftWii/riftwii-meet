@@ -43,7 +43,7 @@ func main() {
 	flag.DurationVar(&cfg.FailInterval, "fail-interval", 10*time.Second, "window for -fail-budget")
 	flag.IntVar(&cfg.CreateBurst, "create-burst", 3, "room creates allowed in a burst per address")
 	flag.IntVar(&cfg.JoinBurst, "join-burst", 6, "join attempts allowed in a burst per address")
-	reportURL := flag.String("report-url", "", "send stats to a private collector at this http(s) base URL every 10 s (off by default; needs -report-secret-file)")
+	reportURL := flag.String("report-url", "", "send stats to a private collector at this base URL every 10 s (https, or http to a private IP; off by default; needs -report-secret-file)")
 	reportSecret := flag.String("report-secret-file", "", "file holding the collector's Bearer secret (at least 32 bytes, mode 0600)")
 	flag.Parse()
 	if *showVer {
