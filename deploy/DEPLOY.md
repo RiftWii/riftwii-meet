@@ -119,8 +119,9 @@ ExecStart=/usr/local/bin/riftwii-meet -listen :53781 -report-url http://COLLECTO
 Keep any other flags you use on that `ExecStart` line, then `sudo systemctl
 restart riftwii-meet`. The secret travels in the request, so use an `https`
 URL unless the path to the collector is private. The server follows no
-redirects and uses no proxy from the environment. It logs only when the
-collector becomes unreachable or reachable again.
+redirects and uses no proxy from the environment. It logs only when
+reports start failing or work again. The unit allows IPv4 only, so the
+collector needs an IPv4 address.
 
 ## Running beside another server on the same machine
 

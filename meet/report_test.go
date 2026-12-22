@@ -32,7 +32,9 @@ func TestReportHoldsNoCodesOrAddresses(t *testing.T) {
 	guest := joined.(*proto.Joined)
 	e.clk.advance(10 * time.Second)
 	r := e.c.Report("v9")
-	b, err := json.Marshal(r)
+	masked := *r
+	masked.Instance = "x" // its random digits could match a port below
+	b, err := json.Marshal(&masked)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +268,7 @@ func TestReporterPostsAndLogsOnlyChanges(t *testing.T) {
 		t.Fatalf("%+v", last)
 	}
 	out := log.String()
-	if strings.Count(out, "unreachable") != 1 || strings.Count(out, "reachable again") != 1 || strings.Contains(out, secret) {
+	if strings.Count(out, "stats report failed") != 1 || strings.Count(out, "stats reports work again") != 1 || strings.Contains(out, secret) {
 		t.Fatal(out)
 	}
 }

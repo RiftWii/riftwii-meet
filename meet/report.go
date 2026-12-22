@@ -229,8 +229,8 @@ func NewReporter(core *Core, rawURL string, secret []byte, version string, log *
 	}, nil
 }
 
-// Run reports until ctx ends. Only a change between reachable and
-// unreachable is logged.
+// Run reports until ctx ends. Only a change between working and
+// failing is logged.
 func (p *Reporter) Run(ctx context.Context) {
 	defer p.client.CloseIdleConnections()
 	t := time.NewTicker(p.every)
@@ -245,9 +245,9 @@ func (p *Reporter) Run(ctx context.Context) {
 			case ctx.Err() != nil:
 				return
 			case err != nil && !p.down:
-				p.log.Warn("stats collector unreachable", "err", err)
+				p.log.Warn("stats report failed", "err", err)
 			case err == nil && p.down:
-				p.log.Info("stats collector reachable again")
+				p.log.Info("stats reports work again")
 			}
 			p.down = err != nil
 		}
