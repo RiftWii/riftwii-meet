@@ -48,7 +48,9 @@ game ID) and up to 200 open rooms, private ones included (serial number,
 game, revision, mode, public or private, players, seats, age). It holds no
 room code, address, token, cookie, member id or pack hash. The URL must be
 `https`, or `http` to localhost or a loopback or private IP address. A collector that
-is slow or down does not affect the server.
+is slow or down does not affect the server. Game IDs are whatever the
+console sends, so treat the per-game counts as a guide: after 512 different
+mode and game pairs, new ones are counted as `other` until a restart.
 
 Default UDP port is 53781 (the Wii's LAN port is 53780). To run it on a
 server, see [deploy/DEPLOY.md](deploy/DEPLOY.md).
